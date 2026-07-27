@@ -1,0 +1,24 @@
+[project]
+name = "roc-m-debate"
+version = "0.1.0"
+description = "A local Windows-versus-WSL AI debate with three speaking avatars"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+neural-tts = ["f5-tts"]
+
+[project.scripts]
+roc-m-debate = "roc_m_debate.cli:main"
+roc-m-debate-ui = "roc_m_debate.web_server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/roc_m_debate"]
+
+[dependency-groups]
+dev = []

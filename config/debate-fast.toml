@@ -1,0 +1,48 @@
+[runtime]
+rounds = 1
+context_length = 2048
+max_tokens = 160
+thinking = false
+temperature = 0.7
+
+[engines.windows]
+label = "Windows"
+endpoint = "http://127.0.0.1:11434"
+environment = "ROC_M_WINDOWS_OLLAMA_HOST"
+
+[engines.wsl]
+label = "WSL Linux"
+endpoint = "http://127.0.0.1:11435"
+environment = "ROC_M_WSL_OLLAMA_HOST"
+
+[[debaters]]
+participant_id = "windows-debater"
+name = "Ada"
+model = "qwen3:1.7b"
+position = "Evaluate the question from evidence, mechanisms, and explicit assumptions."
+system = "You are a precise technical analyst. Independently reach the conclusion best supported by evidence, be concise, and flag uncertainty."
+runtime = "windows"
+
+[[debaters]]
+participant_id = "glm-debater"
+name = "Marcus"
+model = "glm4:9b"
+position = "Evaluate the question through systems thinking, social consequences, and overlooked human tradeoffs."
+system = "You are a sharp systems thinker. Make a distinct, concise argument, challenge weak assumptions, and clearly state uncertainty."
+runtime = "wsl"
+
+[[debaters]]
+participant_id = "wsl-debater"
+name = "Turing"
+model = "gemma3:1b"
+position = "Evaluate the question by testing claims, alternatives, and failure modes."
+system = "You are a rigorous critical thinker. Independently reach your own conclusion and steelman competing conclusions before responding."
+runtime = "wsl"
+
+[judge]
+participant_id = "robot-judge"
+name = "Judge"
+model = "qwen3:1.7b"
+position = "Impartially evaluate the debate."
+system = "You are an impartial debate judge. Reward correctness, reasoning, and calibration."
+runtime = "windows"

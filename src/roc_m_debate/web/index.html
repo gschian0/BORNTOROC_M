@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f1e8">
+  <title>ROC-M Debate</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js/+esm",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+        "talkinghead": "/talkinghead/modules/talkinghead.mjs"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand-lockup">
+      <div class="ai-seal" aria-label="Government of AI Kitchen seal">
+        <svg viewBox="0 0 100 100" role="img" aria-hidden="true">
+          <circle cx="50" cy="50" r="46"></circle>
+          <circle cx="50" cy="50" r="37"></circle>
+          <path class="seal-scales" d="M50 25v42M34 34h32M39 34l-11 20h22L39 34Zm22 0L50 54h22L61 34ZM41 68h18"></path>
+          <path class="seal-steam" d="M40 24c-4-5 4-7 0-12M50 22c-4-5 4-7 0-12M60 24c-4-5 4-7 0-12"></path>
+          <text x="50" y="87">G · A · I · K</text>
+        </svg>
+      </div>
+      <div>
+      <p class="eyebrow">Local model chamber</p>
+      <h1>ROC-M Debate</h1>
+        <p class="agency-name">Government of AI Kitchen · Department of Algorithmic Justice</p>
+      </div>
+    </div>
+    <div class="runtime-list" aria-live="polite">
+      <div class="runtime"><span class="status-dot" id="windowsStatusDot"></span><span id="windowsRuntimeStatus">Windows: checking</span></div>
+      <div class="runtime"><span class="status-dot" id="wslStatusDot"></span><span id="wslRuntimeStatus">WSL: checking</span></div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <aside class="controls" aria-label="Debate controls">
+      <form id="debateForm">
+        <label for="topic">Debate question</label>
+        <textarea id="topic" rows="4" required>What are the ethics of AI? Is it ethical for an AI to debate the ethics of AI?</textarea>
+        <div class="actions">
+          <button class="primary" id="startButton" type="submit" disabled>Start debate</button>
+          <button id="continueButton" type="button" hidden>Continue debate</button>
+          <button id="stopButton" type="button" disabled>Stop</button>
+        </div>
+        <p class="local-note" id="rebuttalHint" hidden>You can now add an audience rebuttal and click <strong>Continue debate</strong> to challenge the verdict.</p>
+      </form>
+
+      <section class="voice-panel" aria-labelledby="voiceHeading">
+        <div class="section-heading">
+          <h2 id="voiceHeading">Native voice</h2>
+          <label class="switch">
+            <input id="autoSpeak" type="checkbox" checked>
+            <span>Auto-speak</span>
+          </label>
+        </div>
+
+        <div class="rate-row">
+          <label for="speechRate">Rate</label>
+          <output id="rateOutput" for="speechRate">1.0x</output>
+        </div>
+        <input id="speechRate" type="range" min="0.7" max="1.4" step="0.1" value="1">
+        <button id="stopSpeech" type="button">Stop audio</button>
+        <p class="speech-status" id="speechStatus" aria-live="polite">Audio ready</p>
+
+        <div class="neural-heading">
+          <h2>Speaker voices</h2>
+        </div>
+        <div class="voice-assignments">
+          <label for="voiceWindows">Ada</label>
+          <select class="speaker-voice" id="voiceWindows" data-participant="windows-debater"></select>
+          <label for="voiceGlm">Marcus</label>
+          <select class="speaker-voice" id="voiceGlm" data-participant="glm-debater"></select>
+          <label for="voiceWsl">Turing</label>
+          <select class="speaker-voice" id="voiceWsl" data-participant="wsl-debater"></select>
+          <label for="voiceJudge">Judge</label>
+          <select class="speaker-voice" id="voiceJudge" data-participant="robot-judge"></select>
+        </div>
+      </section>
+
+      <section class="rebuttal-panel" aria-labelledby="rebuttalHeading">
+        <div class="section-heading">
+          <h2 id="rebuttalHeading">Audience rebuttal</h2>
+        </div>
+        <label for="audienceRebuttal">Throw a curveball at the debaters</label>
+        <textarea id="audienceRebuttal" rows="3" placeholder="Type a counter-argument or awkward question. It will be fed into the next round or the judge's verdict."></textarea>
+        <p class="local-note">Leave empty for a normal debate. You can add it before the debate starts or after the first verdict.</p>
+      </section>
+
+      <p class="local-note">Speech uses voices installed on this device. Text stays local.</p>
+    </aside>
+
+    <section class="chamber" aria-labelledby="chamberHeading">
+      <section class="avatar-stage" aria-label="Three AI debate participants">
+        <article class="avatar-cell" data-participant="windows-debater">
+          <div class="avatar-heading"><strong>Ada</strong><span>Windows</span></div>
+          <div class="avatar" id="avatar-windows" role="img" aria-label="Female Windows debater facing the camera"></div>
+          <div class="avatar-state"><span class="status-dot" id="avatar-windows-dot"></span><span id="avatar-windows-status">Loading avatar</span></div>
+        </article>
+        <article class="avatar-cell glm-avatar" data-participant="glm-debater">
+          <div class="avatar-heading"><strong>Marcus</strong><span>WSL Linux · GLM4</span></div>
+          <div class="avatar" id="avatar-glm" role="img" aria-label="Black male GLM debater with brown hair facing the camera"></div>
+          <div class="avatar-state"><span class="status-dot" id="avatar-glm-dot"></span><span id="avatar-glm-status">Loading avatar</span></div>
+        </article>
+        <article class="avatar-cell" data-participant="wsl-debater">
+          <div class="avatar-heading"><strong>Turing</strong><span>WSL Linux</span></div>
+          <div class="avatar" id="avatar-wsl" role="img" aria-label="Male Linux debater facing the camera"></div>
+          <div class="avatar-state"><span class="status-dot" id="avatar-wsl-dot"></span><span id="avatar-wsl-status">Loading avatar</span></div>
+        </article>
+        <article class="avatar-cell judge-avatar" data-participant="robot-judge">
+          <div class="avatar-heading"><strong>Judge</strong><span>Windows · tinted</span></div>
+          <div class="avatar" id="avatar-judge" role="img" aria-label="Custom tinted judge avatar facing the camera"></div>
+          <div class="gavel-badge" aria-hidden="true">
+            <svg viewBox="0 0 120 80">
+              <path class="gavel-head" d="M27 14 52 32 40 48 15 30Z"></path>
+              <path class="gavel-band" d="m22 21 25 18"></path>
+              <path class="gavel-handle" d="m45 40 52 31"></path>
+              <path class="gavel-block" d="M72 65h37v8H72z"></path>
+            </svg>
+          </div>
+          <div class="avatar-state"><span class="status-dot" id="avatar-judge-dot"></span><span id="avatar-judge-status">Loading avatar</span></div>
+        </article>
+      </section>
+      <div class="official-ribbon" aria-label="Official chamber status">
+        <span class="justice-mark" aria-hidden="true">⚖</span>
+        <span>Official AI Proceedings</span>
+        <i></i>
+        <span>Evidence Served Hot</span>
+        <i></i>
+        <span>Verdicts Made Locally</span>
+        <span class="justice-mark" aria-hidden="true">⚖</span>
+      </div>
+      <div class="chamber-heading">
+        <div>
+          <p class="eyebrow">Live transcript</p>
+          <h2 id="chamberHeading">The floor is ready</h2>
+        </div>
+        <span class="round-badge" id="roundBadge">Idle</span>
+      </div>
+      <div class="generation-monitor" id="generationMonitor" hidden>
+        <div>
+          <strong id="activeModel">Waiting</strong>
+          <span id="generationStats">0 tokens</span>
+        </div>
+        <div class="generation-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      </div>
+
+      <div class="empty-state" id="emptyState">
+        <div class="signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        <p>Ask a question and let each model reach its own conclusion.</p>
+      </div>
+      <div class="transcript" id="transcript" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <template id="turnTemplate">
+    <article class="turn">
+      <div class="turn-marker"></div>
+      <div class="turn-body">
+        <header>
+          <div><strong class="speaker"></strong><span class="model"></span></div>
+          <button class="speak-turn" type="button" title="Speak this turn">Speak</button>
+        </header>
+        <p class="turn-text"></p>
+        <p class="turn-metrics"></p>
+      </div>
+    </article>
+  </template>
+  <script type="module" src="/avatar.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
