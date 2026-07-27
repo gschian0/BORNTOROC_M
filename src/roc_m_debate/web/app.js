@@ -40,6 +40,7 @@ let runtimesOnline = false;
 let debateTranscript = [];
 let verdictText = "";
 const speakerPitch = { "windows-debater": 1.04, "wsl-debater": 0.88, "glm-debater": 0.82, "robot-judge": 0.94 };
+const speakerRate = { "windows-debater": 1, "wsl-debater": 1, "glm-debater": 0.96, "robot-judge": 0.86 };
 const speechText = (text) => text.replace(/[*#_`]/g, "").replace(/\s+/g, " ").trim();
 
 const savedAutoSpeak = localStorage.getItem("roc-m-auto-speak");
@@ -65,7 +66,12 @@ async function speak(text, participantId, speaker, textElement) {
   const assignment = elements.speakerVoices.find((select) => select.dataset.participant === participantId)?.value;
   if (!("speechSynthesis" in window) || !text) return;
   const nativeIndex = assignment?.startsWith("native:") ? Number(assignment.slice(7)) : 0;
-  const voice = voices[nativeIndex] || voices[0] || null;
+  const preferredVoice = voices[nativeIndex] || voices[0] || null;
+  const fallbackVoice = voices.find((candidate) =>
+    candidate !== preferredVoice
+    && candidate.localService
+    && /^en(?:-|$)/i.test(candidate.lang || "")
+  ) || voices.find((candidate) => candidate !== preferredVoice) || null;
   const spokenText = speechText(text);
   const chunks = spokenText
     .match(/[^.!?]+[.!?]+|[^.!?]+$/g)
@@ -75,11 +81,15 @@ async function speak(text, participantId, speaker, textElement) {
   let spokenOffset = 0;
   revealThrough(textElement, text, 0, spokenText.length);
   for (const chunk of chunks) {
-    await new Promise((resolve, reject) => {
+    let lastError = null;
+    const voiceAttempts = [...new Set([preferredVoice, fallbackVoice].filter(Boolean)), null];
+    for (const voice of voiceAttempts) {
+      try {
+        await new Promise((resolve, reject) => {
       const utterance = new SpeechSynthesisUtterance(chunk);
       utterance.voice = voice;
-      utterance.rate = Number(elements.rate.value);
-      utterance.pitch = speakerPitch[participantId] || 1;
+      utterance.rate = Number(elements.rate.value) * (speakerRate[participantId] || 1);
+      utterance.pitch = participantId === "robot-judge" ? 0.86 : (speakerPitch[participantId] || 1);
       let receivedBoundary = false;
       let fallbackTimer = null;
       utterance.addEventListener("start", () => {
@@ -122,7 +132,20 @@ async function speak(text, participantId, speaker, textElement) {
         else reject(new Error(`System voice failed: ${event.error}`));
       });
       speechSynthesis.speak(utterance);
-    });
+        });
+        lastError = null;
+        break;
+      } catch (error) {
+        lastError = error;
+        speechSynthesis.cancel();
+        speechSynthesis.resume();
+        await new Promise((resolve) => window.setTimeout(resolve, 250));
+      }
+    }
+    if (lastError) {
+      revealThrough(textElement, text, spokenOffset + chunk.length, spokenText.length);
+      elements.speechStatus.textContent = `Voice unavailable for ${speaker}; continuing`;
+    }
     spokenOffset += chunk.length;
   }
   revealThrough(textElement, text, spokenText.length, spokenText.length);
@@ -379,12 +402,32 @@ function refreshVoiceAssignments() {
         if (participantGender === "M") return gender === "male" || /david|mark|adam|male|man|guy|james|george|ryan/i.test(name);
         return true;
       });
-    const fallbackIndex = genderedVoices.length
-      ? genderedVoices[speakerIndex % genderedVoices.length].index
-      : speakerIndex % voices.length;
+    const judgeVoice = select.dataset.participant === "robot-judge"
+      ? genderedVoices.find(({ voice }) =>
+          /^en(?:-|$)/i.test(voice.lang || "")
+          && /aria|jenny|sonia|libby|zira|ava|emma/i.test(voice.name)
+        ) || genderedVoices.find(({ voice }) => /^en(?:-|$)/i.test(voice.lang || ""))
+      : null;
+    const fallbackIndex = judgeVoice
+      ? judgeVoice.index
+      : genderedVoices.length
+        ? genderedVoices[speakerIndex % genderedVoices.length].index
+        : speakerIndex % voices.length;
     const fallback = voices.length ? `native:${fallbackIndex}` : "";
     const saved = localStorage.getItem(`roc-m-voice-${select.dataset.participant}`);
-    select.value = values.includes(previous) ? previous : values.includes(saved) ? saved : fallback;
+    const applyJudgeCharacterVoice = select.dataset.participant === "robot-judge"
+      && !localStorage.getItem("roc-m-judge-character-v1");
+    select.value = applyJudgeCharacterVoice
+      ? fallback
+      : values.includes(previous)
+        ? previous
+        : values.includes(saved)
+          ? saved
+          : fallback;
+    if (applyJudgeCharacterVoice) {
+      localStorage.setItem(`roc-m-voice-${select.dataset.participant}`, select.value);
+      localStorage.setItem("roc-m-judge-character-v1", "true");
+    }
     select.onchange = () => localStorage.setItem(`roc-m-voice-${select.dataset.participant}`, select.value);
   }
 }

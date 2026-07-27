@@ -1,10 +1,11 @@
 import { TalkingHead } from "talkinghead";
+import "./sketch-background.js";
 
 const avatarConfigs = {
-  "windows-debater": { container: "avatar-windows", status: "avatar-windows-status", dot: "avatar-windows-dot", url: "/talkinghead/avatars/avaturn.glb", body: "F" },
-  "wsl-debater": { container: "avatar-wsl", status: "avatar-wsl-status", dot: "avatar-wsl-dot", url: "/talkinghead/avatars/avatarsdk.glb", body: "M" },
-  "glm-debater": { container: "avatar-glm", status: "avatar-glm-status", dot: "avatar-glm-dot", url: "/talkinghead/avatars/avatarsdk.glb", body: "M" },
-  "robot-judge": { container: "avatar-judge", status: "avatar-judge-status", dot: "avatar-judge-dot", url: "/talkinghead/avatars/avaturn.glb", body: "F" },
+  "windows-debater": { container: "avatar-windows", status: "avatar-windows-status", dot: "avatar-windows-dot", url: "/talkinghead/avatars/avaturn.glb", body: "F", light: 0xff8fcf },
+  "wsl-debater": { container: "avatar-wsl", status: "avatar-wsl-status", dot: "avatar-wsl-dot", url: "/talkinghead/avatars/avatarsdk.glb", body: "M", light: 0x65ddff },
+  "glm-debater": { container: "avatar-glm", status: "avatar-glm-status", dot: "avatar-glm-dot", url: "/talkinghead/avatars/avatarsdk.glb", body: "M", light: 0xffb347 },
+  "robot-judge": { container: "avatar-judge", status: "avatar-judge-status", dot: "avatar-judge-dot", url: "/talkinghead/avatars/avaturn.glb", body: "F", light: 0xc49cff },
 };
 const heads = new Map();
 const nativeMouthTimers = new Map();
@@ -214,14 +215,19 @@ for (const [participantId, config] of Object.entries(avatarConfigs)) {
     const head = new TalkingHead(document.querySelector(`#${config.container}`), {
       lipsyncModules: ["en"],
       lipsyncLang: "en",
-      cameraView: "head",
+      cameraView: "upper",
+      cameraDistance: 0.8,
+      cameraY: 0.04,
       cameraRotateEnable: false,
       cameraPanEnable: false,
       cameraZoomEnable: false,
       modelFPS: 24,
       modelPixelRatio: Math.min(window.devicePixelRatio || 1, 1.25),
       lightAmbientIntensity: 2,
+      lightDirectColor: config.light,
       lightDirectIntensity: 24,
+      lightSpotColor: config.light,
+      lightSpotIntensity: 7,
       pcmSampleRate: 48000,
     });
     await head.showAvatar({

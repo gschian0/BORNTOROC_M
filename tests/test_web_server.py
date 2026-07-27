@@ -50,6 +50,10 @@ class WebServerTests(unittest.TestCase):
         self.assertIn(b'utterance.addEventListener("boundary"', app)
         self.assertIn(b"revealThrough(textElement", app)
 
+        content_type, sketch = self.get("/sketch-background.js")
+        self.assertEqual("text/javascript; charset=utf-8", content_type)
+        self.assertIn(b"sketch-backdrop", sketch)
+
         content_type, module = self.get("/talkinghead/modules/talkinghead.mjs")
         self.assertEqual("text/javascript; charset=utf-8", content_type)
         self.assertIn(b"speakAudio", module)

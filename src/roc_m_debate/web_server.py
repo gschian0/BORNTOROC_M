@@ -69,7 +69,14 @@ class DebateHandler(BaseHTTPRequestHandler):
             return
 
         path = "index.html" if self.path in {"/", "/index.html"} else self.path.lstrip("/")
-        if path not in {"index.html", "app.js", "avatar.js", "headtts.js", "styles.css"}:
+        if path not in {
+            "index.html",
+            "app.js",
+            "avatar.js",
+            "headtts.js",
+            "sketch-background.js",
+            "styles.css",
+        }:
             self.send_error(404)
             return
 
