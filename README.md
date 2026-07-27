@@ -45,8 +45,9 @@ Start the native Windows talking interface with the optimized preset:
 .\scripts\start-windows-ui.ps1 -Port 8766
 ```
 
-Open `http://127.0.0.1:8766`. The fast preset uses `qwen3:1.7b` on Windows,
-`gemma3:1b` for Turing, and the compressed 5.5 GB `glm4:9b` for Marcus on the WSL engine, with one round, a
+Open `http://127.0.0.1:8766`. The fast preset uses `qwen3:1.7b` for Ada,
+`gemma3:1b` for Turing, the compressed 5.5 GB `glm4:9b` for Marcus, and
+`gemma3:4b` for the judge. It runs an opening round, a rebuttal round, a
 2048-token context, and bounded 160-token turns. On this machine GLM4 measured
 about 14 tokens/s and Ollama reported `100% CPU`; the experimental WSL ROCm
 path does not currently accelerate the Radeon 880M. Use the larger Windows
@@ -114,6 +115,28 @@ this use. F5-TTS is loaded only when a cloned profile speaks. On this `gfx1150`
 WSL configuration it runs on CPU because native ROCm compute is unavailable, so
 the first turn also downloads model weights and can take substantially longer.
 System voices remain the fast fallback.
+
+## Windows kiosk and optional Linux pipe
+
+For the Windows Home proof-of-concept, start the entire debate on the Windows
+Radeon endpoint:
+
+```powershell
+.\scripts\start-windows-kiosk.ps1
+```
+
+This opens Edge in command-line kiosk mode on port `8767`. Add `-NoBrowser` when
+developing in an existing browser window. The kiosk starts with the standard,
+full-resolution model preset. Keep that mode for normal debates: it is fast
+enough on this machine and avoids unnecessary model compression. The calibrated
+low-bit preset remains available from the **Model Resolution Theatre** selector
+as an optional fallback if model storage or shared RAM becomes constrained.
+
+The WSL/ROCDXG installation is retained as an on-demand engineering pipe for
+ROCm-only workloads, but its multi-model service is disabled so it does not
+reserve RAM during a Windows debate. See
+[Windows kiosk with an on-demand Linux ROCm pipe](docs/WINDOWS_KIOSK_LINUX_PIPE.md)
+for the architecture, ports, memory cap, and start/stop commands.
 
 ## Customize
 

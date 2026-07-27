@@ -171,6 +171,8 @@ def main() -> None:
                     str(args.context),
                     "--gpu-layers",
                     "999",
+                    "--parallel",
+                    "1",
                     "--no-webui",
                 ]
             )

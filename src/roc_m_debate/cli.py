@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -44,7 +45,7 @@ class Settings:
 
 
 class OllamaClient:
-    def __init__(self, endpoint: str, timeout: int = 600) -> None:
+    def __init__(self, endpoint: str, timeout: int = 180) -> None:
         self.endpoint = endpoint.rstrip("/")
         self.timeout = timeout
 
@@ -59,7 +60,7 @@ class OllamaClient:
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 return json.load(response)
-        except urllib.error.URLError as error:
+        except (OSError, ValueError) as error:
             raise RuntimeError(
                 f"Cannot reach Ollama at {self.endpoint}. Start Ollama and check the endpoint."
             ) from error
@@ -122,7 +123,7 @@ class OllamaClient:
                 for line in response:
                     if line.strip():
                         yield json.loads(line)
-        except urllib.error.URLError as error:
+        except (OSError, ValueError) as error:
             raise RuntimeError(
                 f"Cannot reach Ollama at {self.endpoint}. Start Ollama and check the endpoint."
             ) from error
@@ -239,11 +240,21 @@ def debate_events(
     if continue_from_verdict and transcript:
         transcript_list = [(entry["speaker"], entry["text"]) for entry in transcript if isinstance(entry, dict)]
         yield {"type": "status", "message": "Continuing debate from audience rebuttal"}
-    for round_number in range(1, settings.rounds + 1):
+    round_plan = (
+        ((1, "rebuttal"),)
+        if continue_from_verdict
+        else tuple(
+            (round_number, "opening" if round_number == 1 else "rebuttal")
+            for round_number in range(1, settings.rounds + 1)
+        )
+    )
+    for round_number, phase in round_plan:
+        displayed_rounds = 1 if continue_from_verdict else settings.rounds
         yield {
             "type": "round",
             "round": round_number,
-            "rounds": settings.rounds,
+            "rounds": displayed_rounds,
+            "phase": phase,
         }
         for debater in settings.debaters:
             runtime = registry.runtime(debater.runtime)
@@ -266,13 +277,20 @@ def debate_events(
             prompt = (
                 f"Debate topic: {topic}\n"
                 f"Your analytical lens: {debater.position}\n"
-                f"This is round {round_number} of {settings.rounds}.\n\n"
+                f"This is the {phase} phase, round {round_number} of {displayed_rounds}.\n\n"
                 f"Debate so far:\n{history}{rebuttal_section}\n\n"
                 "Decide your stance independently from the question and available reasoning. "
                 "Do not assume you must support, oppose, or compromise. State the conclusion "
                 "you actually reach, give a concise argument, and address the strongest prior "
                 "point without pretending to be another participant. Use at most 100 words "
                 "and finish your last sentence within that limit.\n\n"
+                + (
+                    "This is your rebuttal: directly identify and answer at least one specific "
+                    "claim made by another debater. Do not merely repeat your opening.\n\n"
+                    if phase == "rebuttal" else
+                    "This is your opening statement: establish your position and strongest reason.\n\n"
+                )
+                +
                 "After your argument, append a short structured self-report on its own line in this exact format:\n"
                 "[REPORT] Name: <name> | Model: <model> | Speed: <tokens-per-second> tok/s | Size: <size-gb> GB"
             )
@@ -303,13 +321,19 @@ def debate_events(
                         yield {"type": "turn_delta", "text": text}
                     if chunk.get("done"):
                         final_metrics = chunk
-            except RuntimeError as error:
-                raise RuntimeError(f"{runtime.label} runtime failed during {debater.name}'s turn: {error}") from error
+            except RuntimeError:
+                # Preserve any partial response and continue the proceedings.
+                # One failed compressed model must not suppress later rebuttals
+                # or prevent the judge from receiving the remaining transcript.
+                if not response_parts:
+                    response_parts.append(
+                        f"{debater.name} could not complete this turn before the runtime deadline."
+                    )
             raw_response = "".join(response_parts).strip()
             tokens = int(final_metrics.get("eval_count", 0))
             tokens_per_second = _tokens_per_second(final_metrics)
             size_gb = registry.model_size_gb(debater.runtime, debater.model)
-            response = _strip_self_report(raw_response)
+            response = _clean_model_response(raw_response)
             transcript_list.append((debater.name, response))
             yield {
                 "type": "turn_end",
@@ -330,7 +354,9 @@ def debate_events(
         f"Debate topic: {topic}\n\n{format_transcript(transcript_list)}\n\n"
         "Evaluate accuracy, reasoning, rebuttals, and uncertainty. Name the strongest "
         "participant, explain why, and give a balanced final answer to the topic in at "
-        "most 90 words. Finish your last sentence within that limit."
+        "most 65 words. Output only the verdict as plain prose. Do not reproduce model "
+        "reports, names of model files, speeds, sizes, headings, or bracketed metadata. "
+        "Finish your last sentence within the limit."
     )
     judge_runtime = registry.runtime(settings.judge.runtime)
     yield {
@@ -350,7 +376,7 @@ def debate_events(
             judge_prompt,
             settings.context_length,
             0.2,
-            settings.max_tokens,
+            max(settings.max_tokens, 192),
             settings.thinking,
         ):
             text = str(chunk.get("response", ""))
@@ -359,9 +385,13 @@ def debate_events(
                 yield {"type": "turn_delta", "text": text}
             if chunk.get("done"):
                 final_metrics = chunk
-    except RuntimeError as error:
-        raise RuntimeError(f"{judge_runtime.label} runtime failed during the verdict: {error}") from error
-    verdict = "".join(verdict_parts).strip()
+    except RuntimeError:
+        if not verdict_parts:
+            verdict_parts.append(
+                "The judge could not complete the verdict before the runtime deadline; "
+                "the completed debate transcript remains available."
+            )
+    verdict = _clean_model_response("".join(verdict_parts).strip())
     yield {
         "type": "verdict",
         "speaker": settings.judge.name,
@@ -383,8 +413,34 @@ def _tokens_per_second(metrics: dict[str, Any]) -> float:
 
 def _strip_self_report(text: str) -> str:
     lines = text.splitlines()
-    cleaned = [line for line in lines if not line.strip().startswith("[REPORT]")]
+    metadata_prefixes = ("name:", "model:", "speed:", "size:")
+    cleaned = []
+    for line in lines:
+        normalized = line.strip().strip("*_ ").lower()
+        if "[report]" in normalized or normalized.startswith(metadata_prefixes):
+            continue
+        cleaned.append(line)
     return "\n".join(cleaned).strip()
+
+
+def _clean_model_response(text: str) -> str:
+    cleaned = _strip_self_report(text)
+    # Low-bit degeneration can repeat a word or a short phrase indefinitely.
+    # Collapse only three-or-more consecutive copies so legitimate emphasis
+    # and ordinary repeated terms remain untouched.
+    cleaned = re.sub(
+        r"\b([\w'-]+)(?:\s+\1\b){2,}",
+        r"\1",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"\b((?:[\w'-]+\s+){1,3}[\w'-]+)(?:[\s,;:.-]+\1){2,}\b",
+        r"\1",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    return cleaned.strip()
 
 
 def _build_self_report(name: str, model: str, tokens_per_second: float, size_gb: float) -> str:

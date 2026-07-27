@@ -1,5 +1,5 @@
 [runtime]
-rounds = 1
+rounds = 2
 context_length = 2048
 max_tokens = 160
 thinking = false
@@ -42,7 +42,7 @@ runtime = "wsl"
 [judge]
 participant_id = "robot-judge"
 name = "Judge"
-model = "qwen3:1.7b"
+model = "gemma3:4b"
 position = "Impartially evaluate the debate."
-system = "You are an impartial debate judge. Reward correctness, reasoning, and calibration."
+system = "You are an impartial debate judge. Reward correctness, reasoning, and calibration. Return only one concise final-verdict paragraph."
 runtime = "windows"

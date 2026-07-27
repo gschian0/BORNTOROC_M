@@ -50,6 +50,13 @@
           <button id="continueButton" type="button" hidden>Continue debate</button>
           <button id="stopButton" type="button" disabled>Stop</button>
         </div>
+        <label class="low-bit-switch" for="quantMode">
+          <span><strong>Model Resolution Theatre</strong><small>Compare intelligence under compression</small></span>
+          <select id="quantMode">
+            <option value="standard">Standard · full resolution</option>
+            <option value="low-bit">Calibrated low-bit theatre</option>
+          </select>
+        </label>
         <p class="local-note" id="rebuttalHint" hidden>You can now add an audience rebuttal and click <strong>Continue debate</strong> to challenge the verdict.</p>
       </form>
 

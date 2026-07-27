@@ -7,7 +7,11 @@ param(
 $ErrorActionPreference = "Stop"
 $repoDir = Split-Path -Parent $PSScriptRoot
 $config = if ($Quality) { "config/debate.toml" } else { "config/debate-fast.toml" }
-$windowsModel = if ($Quality) { "qwen3:8b" } else { "qwen3:1.7b" }
+$windowsModels = if ($Quality) {
+    @("qwen3:8b", "gemma3:4b")
+} else {
+    @("qwen3:1.7b", "gemma3:4b")
+}
 $wslModels = @("gemma3:1b", "glm4:9b")
 
 $env:UV_PROJECT_ENVIRONMENT = Join-Path $repoDir ".venv-windows"
@@ -41,7 +45,9 @@ try {
     Start-Process (Get-Command ollama).Source -ArgumentList "serve" -WindowStyle Hidden
 }
 Wait-Ollama "http://127.0.0.1:11434" "Windows"
-ollama pull $windowsModel
+foreach ($model in $windowsModels) {
+    ollama pull $model
+}
 
 $resolvedRepo = (Resolve-Path $repoDir).Path
 if ($resolvedRepo -notmatch '^([A-Za-z]):\\(.*)$') {

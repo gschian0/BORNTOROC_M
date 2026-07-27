@@ -9,7 +9,7 @@ WorkingDirectory=/mnt/c/Users/gschi/Documents/BORNTOROC_M
 Environment="HSA_ENABLE_DXG_DETECTION=1"
 Environment="LD_LIBRARY_PATH=/opt/rocm/lib:/usr/local/lib"
 Environment="PYTHONPATH=/mnt/c/Users/gschi/Documents/BORNTOROC_M/src"
-ExecStart=/usr/bin/python3 -m roc_m_debate.ollama_bridge --server /home/gschi/src/llama.cpp/build-rocdxg/bin/llama-server --port 11435 --model glm4:9b /usr/share/ollama/.ollama/models/blobs/sha256-b506a070d1152798d435ec4e7687336567ae653b3106f73b7b4ac7be1cbc4449 5455319040 11436 --model gemma3:1b /usr/share/ollama/.ollama/models/blobs/sha256-7cd4618c1faf8b7233c6c906dac1694b6a47684b37b8895d470ac688520b9c01 815310432 11437
+ExecStart=/usr/bin/python3 -m roc_m_debate.ollama_bridge --server /home/gschi/src/llama.cpp/build-rocdxg/bin/llama-server --port 11435 --model glm4:9b /usr/share/ollama/.ollama/models/blobs/sha256-b506a070d1152798d435ec4e7687336567ae653b3106f73b7b4ac7be1cbc4449 5455319040 11436 --model gemma3:1b /usr/share/ollama/.ollama/models/blobs/sha256-7cd4618c1faf8b7233c6c906dac1694b6a47684b37b8895d470ac688520b9c01 815310432 11437 --model qwen3:1.7b-q2 /home/gschi/models/roc-m-low-bit/qwen3-1.7b-q2_k.gguf 880803840 11446 --model glm4:9b-q2 /home/gschi/models/roc-m-low-bit/glm4-9b-q2_k.gguf 4187593112 11447 --model gemma3:1b-q2 /home/gschi/models/roc-m-low-bit/gemma3-1b-q2_k.gguf 699400192 11448
 Restart=always
 RestartSec=5
 TimeoutStartSec=240

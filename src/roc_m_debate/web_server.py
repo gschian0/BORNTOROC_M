@@ -126,7 +126,17 @@ class DebateHandler(BaseHTTPRequestHandler):
                 self._json_response(400, {"error": "Enter a debate topic."})
                 return
 
-            settings = load_settings(self.server.config_path)
+            settings_path = self.server.config_path
+            if payload.get("mode") == "low-bit":
+                low_bit_name = (
+                    "debate-kiosk-low-bit.toml"
+                    if self.server.config_path.stem == "debate-kiosk"
+                    else "debate-low-bit.toml"
+                )
+                low_bit_path = self.server.config_path.with_name(low_bit_name)
+                if low_bit_path.exists():
+                    settings_path = low_bit_path
+            settings = load_settings(settings_path)
             health = self._runtime_health(settings)
             if not health["online"]:
                 offline = ", ".join(

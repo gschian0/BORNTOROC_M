@@ -2,7 +2,7 @@
 param()
 
 $ErrorActionPreference = "Stop"
-$models = @("qwen3:1.7b", "qwen3:8b")
+$models = @("qwen3:1.7b", "qwen3:8b", "gemma3:4b")
 
 if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
     throw "WinGet is required. Install or update App Installer from Microsoft Store."

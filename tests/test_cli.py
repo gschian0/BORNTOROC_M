@@ -146,6 +146,40 @@ class DebateTemplateTests(unittest.TestCase):
             [(event["participant_id"], event["runtime"]) for event in completed],
         )
 
+    def test_audience_continuation_runs_one_rebuttal_then_judge(self) -> None:
+        server = self.start_routed_server("A concise response.")
+        endpoint = f"http://127.0.0.1:{server.server_port}"
+        settings = Settings(
+            runtimes=(RuntimeConfig("windows", "Windows", endpoint),),
+            rounds=2,
+            context_length=512,
+            max_tokens=40,
+            thinking=False,
+            temperature=0.5,
+            debaters=(
+                Debater("ada", "Ada", "small-model", "evidence", "system", "windows"),
+                Debater("marcus", "Marcus", "small-model", "systems", "system", "windows"),
+            ),
+            judge=Debater("judge", "Judge", "small-model", "judge", "system", "windows"),
+        )
+
+        events = list(
+            debate_events(
+                settings,
+                "Test topic",
+                audience_rebuttal="What about the opposite case?",
+                continue_from_verdict=True,
+                transcript=[{"speaker": "Ada", "text": "Prior statement."}],
+                verdict="Prior verdict.",
+            )
+        )
+
+        rounds = [event for event in events if event["type"] == "round"]
+        completed = [event for event in events if event["type"] in {"turn_end", "verdict"}]
+        self.assertEqual([(1, 1, "rebuttal")], [(event["round"], event["rounds"], event["phase"]) for event in rounds])
+        self.assertEqual(["Ada", "Marcus", "Judge"], [event["speaker"] for event in completed])
+        self.assertEqual("complete", events[-1]["type"])
+
 
 if __name__ == "__main__":
     unittest.main()

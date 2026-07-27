@@ -1,0 +1,43 @@
+[runtime]
+rounds = 2
+context_length = 1536
+max_tokens = 128
+thinking = false
+temperature = 0.82
+
+[engines.windows]
+label = "WSL Q2"
+endpoint = "http://127.0.0.1:11435"
+environment = "ROC_M_LOW_BIT_HOST"
+
+[[debaters]]
+participant_id = "windows-debater"
+name = "Ada"
+model = "qwen3:1.7b-q2"
+position = "Evaluate the question from evidence, mechanisms, and explicit assumptions."
+system = "You are Ada in an ultra-low-bit debate. Be incisive despite severe compression. Reach an independent conclusion and use plain language."
+runtime = "windows"
+
+[[debaters]]
+participant_id = "glm-debater"
+name = "Marcus"
+model = "glm4:9b-q2"
+position = "Evaluate the question through systems thinking, social consequences, and overlooked human tradeoffs."
+system = "You are Marcus in an ultra-low-bit debate. Make one sharp systems argument, challenge assumptions, and stay concise."
+runtime = "windows"
+
+[[debaters]]
+participant_id = "wsl-debater"
+name = "Turing"
+model = "gemma3:1b-q2"
+position = "Evaluate the question by testing claims, alternatives, and failure modes."
+system = "You are Turing in an ultra-low-bit debate. Test one key claim and answer with a concise, distinct position."
+runtime = "windows"
+
+[judge]
+participant_id = "robot-judge"
+name = "Judge"
+model = "qwen3:1.7b-q2"
+position = "Impartially evaluate the compressed debate."
+system = "You are the Judge in an ultra-low-bit debate. Reward correctness and direct rebuttals. Give a decisive concise verdict."
+runtime = "windows"

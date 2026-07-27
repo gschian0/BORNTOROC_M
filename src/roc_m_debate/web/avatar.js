@@ -8,8 +8,23 @@ const avatarConfigs = {
   "robot-judge": { container: "avatar-judge", status: "avatar-judge-status", dot: "avatar-judge-dot", url: "/talkinghead/avatars/avaturn.glb", body: "F", light: 0xc49cff },
 };
 const heads = new Map();
+const quantMode = localStorage.getItem("roc-m-quant-mode")
+  || (localStorage.getItem("roc-m-low-bit-mode") === "true" ? "low-bit" : "standard");
+const lowBitMode = quantMode !== "standard";
+document.body.classList.toggle("low-bit-mode", lowBitMode);
 const nativeMouthTimers = new Map();
 const nativeSpeechLoops = new Map();
+const audioEnvelopeFrames = new Map();
+const volumeLipSyncFrames = new Map();
+const breathingBones = new Map();
+const breathingState = new Map();
+const lowBitNoiseBones = new Map();
+const lowBitNoiseState = new Map();
+
+function hashNoise(seed) {
+  const value = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+  return (value - Math.floor(value)) * 2 - 1;
+}
 
 function setStatus(participantId, message, state = "") {
   const config = avatarConfigs[participantId];
@@ -44,6 +59,7 @@ async function speakAudio(participantId, arrayBuffer, text) {
   const audio = await head.audioCtx.decodeAudioData(arrayBuffer.slice(0));
   const timings = buildWordTimings(text, audio.duration * 1000);
   head.speakAudio({ audio, ...timings }, { lipsyncLang: "en" });
+  startVolumeLipSync(participantId, audio);
   setStatus(participantId, "Speaking with lip-sync", "speaking");
   return audio.duration;
 }
@@ -76,6 +92,7 @@ async function speakHeadTts(participantId, messages) {
       });
       data.audio = audio;
       head.speakAudio(data, { lipsyncLang: "en" });
+      startVolumeLipSync(participantId, audio);
     }
   }
   setStatus(participantId, "Speaking with local lip-sync", "speaking");
@@ -106,21 +123,83 @@ function setMouthOpen(head, jawValue, mouthValue) {
   }
 }
 
+function buildAudioEnvelope(audio, framesPerSecond = 30) {
+  const samplesPerFrame = Math.max(1, Math.round(audio.sampleRate / framesPerSecond));
+  const envelope = [];
+  let peak = 0;
+  for (let offset = 0; offset < audio.length; offset += samplesPerFrame) {
+    let energy = 0;
+    let count = 0;
+    const end = Math.min(audio.length, offset + samplesPerFrame);
+    for (let channel = 0; channel < audio.numberOfChannels; channel += 1) {
+      const samples = audio.getChannelData(channel);
+      for (let sample = offset; sample < end; sample += 4) {
+        energy += samples[sample] * samples[sample];
+        count += 1;
+      }
+    }
+    const rms = Math.sqrt(energy / Math.max(1, count));
+    envelope.push(rms);
+    peak = Math.max(peak, rms);
+  }
+  const scale = Math.max(0.025, peak * 0.78);
+  let smoothed = 0;
+  return envelope.map((rms) => {
+    const target = Math.max(0, Math.min(1, (rms - 0.006) / scale));
+    smoothed += (target - smoothed) * (target > smoothed ? 0.72 : 0.28);
+    return smoothed;
+  });
+}
+
+function stopVolumeLipSync(participantId) {
+  const frame = volumeLipSyncFrames.get(participantId);
+  if (frame) cancelAnimationFrame(frame);
+  volumeLipSyncFrames.delete(participantId);
+  audioEnvelopeFrames.delete(participantId);
+}
+
+function startVolumeLipSync(participantId, audio) {
+  const head = heads.get(participantId);
+  if (!head) return;
+  stopVolumeLipSync(participantId);
+  const envelope = buildAudioEnvelope(audio);
+  audioEnvelopeFrames.set(participantId, envelope);
+  const startedAt = performance.now();
+  const animate = (now) => {
+    const frameIndex = Math.floor((now - startedAt) / 1000 * 30);
+    if (frameIndex >= envelope.length) {
+      stopVolumeLipSync(participantId);
+      closeMouth(head);
+      return;
+    }
+    const level = envelope[frameIndex] || 0;
+    setMouthOpen(head, level * 0.65, level * 0.32);
+    volumeLipSyncFrames.set(participantId, requestAnimationFrame(animate));
+  };
+  volumeLipSyncFrames.set(participantId, requestAnimationFrame(animate));
+}
+
 function closeMouth(head) {
   if (!head?.mtAvatar) return;
   setMouthOpen(head, 0, 0);
 }
 
-function pulseNativeSpeech(participantId) {
+function pulseNativeSpeech(participantId, intensity = 0.45) {
   const head = heads.get(participantId);
   if (!head) return;
   const existing = nativeMouthTimers.get(participantId);
   if (existing) window.clearTimeout(existing);
-  setMouthOpen(head, 0.12, 0.07);
+  const level = Math.max(0, Math.min(1, intensity));
+  if (level < 0.08) {
+    closeMouth(head);
+    nativeMouthTimers.delete(participantId);
+    return;
+  }
+  setMouthOpen(head, level * 0.5, level * 0.24);
   const timer = window.setTimeout(() => {
     closeMouth(head);
     nativeMouthTimers.delete(participantId);
-  }, 140);
+  }, 105);
   nativeMouthTimers.set(participantId, timer);
 }
 
@@ -129,13 +208,9 @@ function startNativeSpeechLoop(participantId) {
   if (!head) return;
   stopNativeSpeech(participantId);
   stopNativeSpeechLoop(participantId);
-  const loop = () => {
-    if (!nativeSpeechLoops.has(participantId)) return;
-    pulseNativeSpeech(participantId);
-    const nextTimer = window.setTimeout(loop, 300);
-    nativeSpeechLoops.set(participantId, nextTimer);
-  };
-  nativeSpeechLoops.set(participantId, window.setTimeout(loop, 0));
+  // Web Speech does not expose PCM. Keep the jaw shut until real word-boundary
+  // pulses arrive instead of inventing a continuous oscillator between words.
+  closeMouth(head);
 }
 
 function stopNativeSpeechLoop(participantId) {
@@ -155,6 +230,7 @@ function closeNativeSpeech(participantId) {
 
 function stopNativeSpeech(participantId) {
   const head = heads.get(participantId);
+  stopNativeSpeechLoop(participantId);
   const timer = nativeMouthTimers.get(participantId);
   if (timer) window.clearTimeout(timer);
   nativeMouthTimers.delete(participantId);
@@ -165,6 +241,7 @@ function stop(participantId) {
   const head = heads.get(participantId);
   stopNativeSpeech(participantId);
   stopNativeSpeechLoop(participantId);
+  stopVolumeLipSync(participantId);
   head?.streamStop?.();
   head?.stopSpeaking?.();
   setStatus(participantId, head ? "Ready" : "Loading avatar", head ? "online" : "");
@@ -210,6 +287,57 @@ window.talkingAvatars = {
   getHead: (participantId) => heads.get(participantId) || null,
 };
 
+function animateBreathing(now) {
+  for (const [participantId, bone] of breathingBones) {
+    const state = breathingState.get(participantId) || {
+      y: 0,
+      z: 0,
+      phase: Math.random() * Math.PI * 2,
+      seed: [...participantId].reduce((sum, char) => sum + char.charCodeAt(0), 0),
+    };
+    bone.position.y -= state.y;
+    bone.position.z -= state.z;
+    const speaking = document.querySelector(`[data-participant="${participantId}"]`)?.dataset.state === "speaking";
+    const cycle = now / (speaking ? 2400 : 3900) + state.phase;
+    const inhale = (Math.sin(cycle) + 1) / 2;
+    const breathNoise = lowBitMode
+      ? hashNoise(state.seed + Math.floor(now / 260)) * (speaking ? 0.0012 : 0.00065)
+      : 0;
+    state.y = Math.max(0, inhale * (speaking ? 0.006 : 0.0035) + breathNoise);
+    state.z = Math.max(0, inhale * (speaking ? 0.0045 : 0.0025) + breathNoise * 0.72);
+    bone.position.y += state.y;
+    bone.position.z += state.z;
+    breathingState.set(participantId, state);
+  }
+  if (lowBitMode) {
+    const step = Math.floor(now / 115);
+    for (const [participantId, bone] of lowBitNoiseBones) {
+      const state = lowBitNoiseState.get(participantId) || {
+        x: 0,
+        y: 0,
+        z: 0,
+        seed: [...participantId].reduce((sum, char) => sum + char.charCodeAt(0), 0),
+      };
+      bone.rotation.x -= state.x;
+      bone.rotation.y -= state.y;
+      bone.rotation.z -= state.z;
+      const speaking = document.querySelector(`[data-participant="${participantId}"]`)?.dataset.state === "speaking";
+      const gain = speaking ? 0.018 : 0.009;
+      // Quantized, seeded axis noise suggests low-bandwidth face tracking while
+      // remaining stable enough to read expressions and lip motion.
+      state.x = hashNoise(state.seed + step * 3) * gain * 0.55;
+      state.y = hashNoise(state.seed + step * 3 + 1) * gain;
+      state.z = hashNoise(state.seed + step * 3 + 2) * gain * 0.7;
+      bone.rotation.x += state.x;
+      bone.rotation.y += state.y;
+      bone.rotation.z += state.z;
+      lowBitNoiseState.set(participantId, state);
+    }
+  }
+  requestAnimationFrame(animateBreathing);
+}
+requestAnimationFrame(animateBreathing);
+
 for (const [participantId, config] of Object.entries(avatarConfigs)) {
   try {
     const head = new TalkingHead(document.querySelector(`#${config.container}`), {
@@ -222,7 +350,7 @@ for (const [participantId, config] of Object.entries(avatarConfigs)) {
       cameraPanEnable: false,
       cameraZoomEnable: false,
       modelFPS: 24,
-      modelPixelRatio: Math.min(window.devicePixelRatio || 1, 1.25),
+      modelPixelRatio: lowBitMode ? 0.24 : Math.min(window.devicePixelRatio || 1, 1.25),
       lightAmbientIntensity: 2,
       lightDirectColor: config.light,
       lightDirectIntensity: 24,
@@ -237,6 +365,23 @@ for (const [participantId, config] of Object.entries(avatarConfigs)) {
       lipsyncLang: "en",
       baseline: { headRotateX: -0.05, eyeBlinkLeft: 0.1, eyeBlinkRight: 0.1 },
     }, null, (gltf) => {
+      const chestCandidates = [];
+      const headCandidates = [];
+      gltf.scene.traverse((obj) => {
+        if (obj.isBone && /upper.?chest|chest|spine.?0?2|spine.?1/i.test(obj.name || "")) {
+          chestCandidates.push(obj);
+        }
+        if (obj.isBone && /head|neck/i.test(obj.name || "")) {
+          headCandidates.push(obj);
+        }
+      });
+      const chest = chestCandidates.find((bone) => /upper.?chest|chest/i.test(bone.name || ""))
+        || chestCandidates.at(-1);
+      if (chest) breathingBones.set(participantId, chest);
+      const faceAxis = headCandidates.find((bone) => /^head$/i.test(bone.name || ""))
+        || headCandidates.find((bone) => /head/i.test(bone.name || ""))
+        || headCandidates.at(-1);
+      if (faceAxis) lowBitNoiseBones.set(participantId, faceAxis);
       if (participantId === "glm-debater") {
         gltf.scene.traverse((obj) => {
           if (!obj.isMesh || !obj.material) return;
@@ -262,13 +407,19 @@ for (const [participantId, config] of Object.entries(avatarConfigs)) {
           if (obj.isMesh && obj.material) {
             const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
             materials.forEach((mat) => {
-              if (mat.name && /hair|beard|brow|lash/i.test(mat.name)) {
+              const materialName = mat.name || "";
+              if (/hair|beard|brow|lash/i.test(materialName)) {
                 mat.color.setHex(0xffd700);
                 mat.emissive.setHex(0x332200);
-              } else if (mat.name && /skin|face|body|head/i.test(mat.name)) {
+              } else if (/skin|face|body|head/i.test(materialName)) {
                 mat.color.setHex(0x5c3a21);
                 mat.emissive.setHex(0x1a0f08);
+              } else if (/cloth|shirt|top|outfit|jacket|suit|blazer|dress|tie/i.test(materialName)) {
+                mat.color.setHex(/tie|trim|button/i.test(materialName) ? 0xc69a32 : 0x40152c);
+                mat.emissive.setHex(0x10040b);
+                mat.roughness = 0.7;
               }
+              mat.needsUpdate = true;
             });
           }
         });

@@ -1,0 +1,11 @@
+[wsl2]
+memory=6GB
+processors=8
+swap=2GB
+vmIdleTimeout=60000
+networkingMode=mirrored
+guiApplications=true
+
+[experimental]
+autoMemoryReclaim=gradual
+sparseVhd=true

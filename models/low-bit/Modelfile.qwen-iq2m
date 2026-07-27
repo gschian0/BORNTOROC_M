@@ -1,0 +1,7 @@
+FROM ./qwen3-1.7b-iq2_m.gguf
+
+PARAMETER num_ctx 1536
+PARAMETER temperature 0.62
+PARAMETER stop "<|im_end|>"
+
+SYSTEM Answer directly in clear English. Never print hidden reasoning, thinking tags, or token markup. Make one concise evidence-based argument.

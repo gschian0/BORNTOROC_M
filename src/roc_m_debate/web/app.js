@@ -17,6 +17,7 @@ const elements = {
   wslStatus: document.querySelector("#wslRuntimeStatus"),
   wslStatusDot: document.querySelector("#wslStatusDot"),
   autoSpeak: document.querySelector("#autoSpeak"),
+  quantMode: document.querySelector("#quantMode"),
   rate: document.querySelector("#speechRate"),
   rateOutput: document.querySelector("#rateOutput"),
   stopSpeech: document.querySelector("#stopSpeech"),
@@ -41,10 +42,24 @@ let debateTranscript = [];
 let verdictText = "";
 const speakerPitch = { "windows-debater": 1.04, "wsl-debater": 0.88, "glm-debater": 0.82, "robot-judge": 0.94 };
 const speakerRate = { "windows-debater": 1, "wsl-debater": 1, "glm-debater": 0.96, "robot-judge": 0.86 };
+const retroPitch = { "windows-debater": 1.18, "wsl-debater": 0.72, "glm-debater": 0.62, "robot-judge": 0.82 };
+const retroRate = { "windows-debater": 1.12, "wsl-debater": 0.96, "glm-debater": 0.9, "robot-judge": 0.84 };
 const speechText = (text) => text.replace(/[*#_`]/g, "").replace(/\s+/g, " ").trim();
 
 const savedAutoSpeak = localStorage.getItem("roc-m-auto-speak");
 if (savedAutoSpeak !== null) elements.autoSpeak.checked = savedAutoSpeak === "true";
+const legacyLowBitMode = localStorage.getItem("roc-m-low-bit-mode") === "true";
+elements.quantMode.value = localStorage.getItem("roc-m-quant-mode") || (legacyLowBitMode ? "low-bit" : "standard");
+if (!["standard", "low-bit"].includes(elements.quantMode.value)) {
+  elements.quantMode.value = "standard";
+  localStorage.setItem("roc-m-quant-mode", "standard");
+}
+document.body.classList.toggle("low-bit-mode", elements.quantMode.value !== "standard");
+elements.quantMode.addEventListener("change", () => {
+  localStorage.setItem("roc-m-quant-mode", elements.quantMode.value);
+  localStorage.removeItem("roc-m-low-bit-mode");
+  window.location.reload();
+});
 elements.autoSpeak.addEventListener("change", () => {
   localStorage.setItem("roc-m-auto-speak", String(elements.autoSpeak.checked));
 });
@@ -66,36 +81,91 @@ async function speak(text, participantId, speaker, textElement) {
   const assignment = elements.speakerVoices.find((select) => select.dataset.participant === participantId)?.value;
   if (!("speechSynthesis" in window) || !text) return;
   const nativeIndex = assignment?.startsWith("native:") ? Number(assignment.slice(7)) : 0;
-  const preferredVoice = voices[nativeIndex] || voices[0] || null;
-  const fallbackVoice = voices.find((candidate) =>
+  const assignedVoice = voices[nativeIndex] || voices[0] || null;
+  const isCompressedVoice = elements.quantMode.value !== "standard";
+  const retroNames = {
+    "windows-debater": /zira/i,
+    "glm-debater": /david/i,
+    "wsl-debater": /mark/i,
+    "robot-judge": /zira/i,
+  };
+  const retroVoice = isCompressedVoice
+    ? voices.find((candidate) => retroNames[participantId]?.test(candidate.name))
+      || voices.find((candidate) => candidate.localService && /^en(?:-|$)/i.test(candidate.lang || ""))
+    : null;
+  const preferredVoice = retroVoice || assignedVoice;
+  if (isCompressedVoice) {
+    // Reset the legacy Windows voice engine between characters. Without this,
+    // switching back to Zira after two male voices can retain a stale word.
+    speechSynthesis.cancel();
+    await new Promise((resolve) => window.setTimeout(resolve, 120));
+  }
+  const australianMaleVoice = !isCompressedVoice && participantId === "wsl-debater"
+    ? voices.find((candidate) =>
+        candidate !== preferredVoice
+        && /^en-AU$/i.test(candidate.lang || "")
+        && /william|james|darren|male|man/i.test(candidate.name)
+      ) || voices.find((candidate) =>
+        candidate !== preferredVoice
+        && /^en-AU$/i.test(candidate.lang || "")
+        && !/natasha|female|woman/i.test(candidate.name)
+      )
+    : null;
+  const fallbackVoice = australianMaleVoice || voices.find((candidate) =>
     candidate !== preferredVoice
     && candidate.localService
     && /^en(?:-|$)/i.test(candidate.lang || "")
-  ) || voices.find((candidate) => candidate !== preferredVoice) || null;
+    && (participantId !== "wsl-debater" || /david|mark|william|james|george|ryan|male|man/i.test(candidate.name))
+  ) || voices.find((candidate) =>
+    candidate !== preferredVoice
+    && /^en(?:-|$)/i.test(candidate.lang || "")
+  ) || null;
   const spokenText = speechText(text);
+  const chunkLimit = isCompressedVoice ? 90 : 220;
   const chunks = spokenText
     .match(/[^.!?]+[.!?]+|[^.!?]+$/g)
-    ?.flatMap((sentence) => sentence.trim().match(/.{1,220}(?:\s|$)/g) || [sentence.trim()])
+    ?.flatMap((sentence) => sentence.trim().match(new RegExp(`.{1,${chunkLimit}}(?:\\s|$)`, "g")) || [sentence.trim()])
     .map((chunk) => chunk.trim())
     .filter(Boolean) || [spokenText];
   let spokenOffset = 0;
   revealThrough(textElement, text, 0, spokenText.length);
   for (const chunk of chunks) {
     let lastError = null;
-    const voiceAttempts = [...new Set([preferredVoice, fallbackVoice].filter(Boolean)), null];
+    const voiceAttempts = isCompressedVoice
+      ? [preferredVoice].filter(Boolean)
+      : [...new Set([preferredVoice, fallbackVoice].filter(Boolean)), null];
     for (const voice of voiceAttempts) {
       try {
         await new Promise((resolve, reject) => {
       const utterance = new SpeechSynthesisUtterance(chunk);
       utterance.voice = voice;
-      utterance.rate = Number(elements.rate.value) * (speakerRate[participantId] || 1);
-      utterance.pitch = participantId === "robot-judge" ? 0.86 : (speakerPitch[participantId] || 1);
+      utterance.lang = isCompressedVoice
+        ? (voice?.lang || "en-US")
+        : participantId === "wsl-debater" ? "en-AU" : (voice?.lang || "en-US");
+      utterance.rate = Number(elements.rate.value)
+        * (isCompressedVoice ? (retroRate[participantId] || 1) : (speakerRate[participantId] || 1));
+      utterance.pitch = isCompressedVoice
+        ? (retroPitch[participantId] || 0.8)
+        : participantId === "robot-judge" ? 0.86 : (speakerPitch[participantId] || 1);
+      let utteranceStarted = false;
       let receivedBoundary = false;
       let fallbackTimer = null;
+      let watchdogTimer = null;
+      let settled = false;
+      const estimatedMs = Math.max(700, chunk.split(/\s+/).length * 380 / utterance.rate);
+      const finish = (callback) => {
+        if (settled) return;
+        settled = true;
+        window.clearInterval(fallbackTimer);
+        window.clearTimeout(watchdogTimer);
+        window.talkingAvatars?.stopNativeSpeechLoop?.(participantId);
+        window.talkingAvatars?.closeNativeSpeech?.(participantId);
+        callback();
+      };
       utterance.addEventListener("start", () => {
-        elements.speechStatus.textContent = `Speaking: ${speaker}`;
+        utteranceStarted = true;
+        elements.speechStatus.textContent = `${isCompressedVoice ? "Retro voice" : "Speaking"}: ${speaker}`;
         window.talkingAvatars?.startNativeSpeechLoop?.(participantId);
-        const estimatedMs = Math.max(700, chunk.split(/\s+/).length * 380 / utterance.rate);
         const startedAt = performance.now();
         fallbackTimer = window.setInterval(() => {
           if (receivedBoundary) return;
@@ -107,7 +177,10 @@ async function speak(text, participantId, speaker, textElement) {
         if (event.name === "word" || event.charLength) {
           receivedBoundary = true;
           revealThrough(textElement, text, spokenOffset + event.charIndex + (event.charLength || 0), spokenText.length);
-          window.talkingAvatars?.pulseNativeSpeech?.(participantId);
+          const spokenWord = chunk.slice(event.charIndex, event.charIndex + (event.charLength || 6));
+          const vowelEnergy = (spokenWord.match(/[aeiouy]/gi) || []).length;
+          const intensity = Math.min(1, 0.3 + spokenWord.length * 0.035 + vowelEnergy * 0.09);
+          window.talkingAvatars?.pulseNativeSpeech?.(participantId, intensity);
         }
       });
       utterance.addEventListener("pause", () => {
@@ -118,19 +191,30 @@ async function speak(text, participantId, speaker, textElement) {
         window.talkingAvatars?.startNativeSpeechLoop?.(participantId);
       });
       utterance.addEventListener("end", () => {
-        window.clearInterval(fallbackTimer);
-        window.talkingAvatars?.stopNativeSpeechLoop?.(participantId);
-        window.talkingAvatars?.closeNativeSpeech?.(participantId);
-        revealThrough(textElement, text, spokenOffset + chunk.length, spokenText.length);
-        resolve();
+        finish(() => {
+          revealThrough(textElement, text, spokenOffset + chunk.length, spokenText.length);
+          resolve();
+        });
       });
       utterance.addEventListener("error", (event) => {
-        window.clearInterval(fallbackTimer);
-        window.talkingAvatars?.stopNativeSpeechLoop?.(participantId);
-        window.talkingAvatars?.closeNativeSpeech?.(participantId);
-        if (event.error === "canceled" || event.error === "interrupted") resolve();
-        else reject(new Error(`System voice failed: ${event.error}`));
+        // Never replay a chunk that reached the audio device. Windows voices can
+        // fail mid-utterance; retrying from character zero creates word loops.
+        if (event.error === "canceled" || event.error === "interrupted" || utteranceStarted || receivedBoundary) {
+          finish(() => {
+            revealThrough(textElement, text, spokenOffset + chunk.length, spokenText.length);
+            resolve();
+          });
+        }
+        else finish(() => reject(new Error(`System voice failed: ${event.error}`)));
       });
+      watchdogTimer = window.setTimeout(() => {
+        speechSynthesis.cancel();
+        finish(() => {
+          revealThrough(textElement, text, spokenOffset + chunk.length, spokenText.length);
+          elements.speechStatus.textContent = `Voice timeout for ${speaker}; continuing`;
+          resolve();
+        });
+      }, Math.max(5000, estimatedMs * 2.2 + 2000));
       speechSynthesis.speak(utterance);
         });
         lastError = null;
@@ -147,6 +231,9 @@ async function speak(text, participantId, speaker, textElement) {
       elements.speechStatus.textContent = `Voice unavailable for ${speaker}; continuing`;
     }
     spokenOffset += chunk.length;
+    if (isCompressedVoice) {
+      await new Promise((resolve) => window.setTimeout(resolve, 70));
+    }
   }
   revealThrough(textElement, text, spokenText.length, spokenText.length);
   elements.speechStatus.textContent = "Audio ready";
@@ -232,12 +319,13 @@ function markRuntimeError(message) {
   }
 }
 
-function handleEvent(event) {
+async function handleEvent(event) {
   if (event.type === "status") elements.heading.textContent = event.message;
   if (event.type === "preload") elements.heading.textContent = `Loading ${event.model}`;
   if (event.type === "round") {
-    elements.heading.textContent = "Arguments in session";
-    elements.round.textContent = `Round ${event.round} of ${event.rounds}`;
+    const phase = event.phase === "rebuttal" ? "Rebuttals in session" : "Opening arguments";
+    elements.heading.textContent = phase;
+    elements.round.textContent = `${event.phase === "rebuttal" ? "Rebuttal" : "Opening"} · Round ${event.round} of ${event.rounds}`;
   }
   if (event.type === "turn_start" || event.type === "verdict_start") {
     activeTurn = addTurn({...event, text: ""}, true);
@@ -269,7 +357,17 @@ function handleEvent(event) {
     }
     activeTurn.querySelector(".speak-turn").onclick = () => enqueueSpeech(event.text, event, true);
     elements.generationStats.textContent = metrics.join(" · ");
-    if (elements.autoSpeak.checked) enqueueSpeech(event.text, event, false, turnText);
+    if (event.type === "turn_end" && event.participant_id === "wsl-debater") {
+      elements.heading.textContent = "Judge queued · finishing Turing";
+      elements.round.textContent = "Verdict next";
+    }
+    if (elements.autoSpeak.checked) {
+      // Keep transcript, avatar, and voice in strict turn order. The server may
+      // generate faster than TTS, but the browser does not advance to the next
+      // buffered turn until this one ends or its watchdog releases it.
+      await speak(event.text, event.participant_id, event.speaker, turnText);
+      window.talkingAvatars?.stop(event.participant_id);
+    }
     if (event.type === "turn_end") {
       debateTranscript.push({ speaker: event.speaker, text: event.text });
     }
@@ -290,7 +388,7 @@ function handleEvent(event) {
 async function runDebate(topic, { continueFromVerdict = false } = {}) {
   controller = new AbortController();
   const audienceRebuttal = elements.audienceRebuttal?.value?.trim() || "";
-  const body = { topic };
+  const body = { topic, mode: elements.quantMode.value };
   if (audienceRebuttal) body.audience_rebuttal = audienceRebuttal;
   if (continueFromVerdict) {
     body.continue_from_verdict = true;
@@ -316,10 +414,10 @@ async function runDebate(topic, { continueFromVerdict = false } = {}) {
     buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
     const lines = buffer.split("\n");
     buffer = lines.pop() || "";
-    for (const line of lines) if (line.trim()) handleEvent(JSON.parse(line));
+    for (const line of lines) if (line.trim()) await handleEvent(JSON.parse(line));
     if (done) break;
   }
-  if (buffer.trim()) handleEvent(JSON.parse(buffer));
+  if (buffer.trim()) await handleEvent(JSON.parse(buffer));
 }
 
 async function startDebate(continueFromVerdict = false) {
@@ -390,7 +488,10 @@ function refreshVoiceAssignments() {
   for (const [speakerIndex, select] of elements.speakerVoices.entries()) {
     const previous = select.value;
     select.replaceChildren();
-    voices.forEach((voice, index) => select.append(new Option(voice.name, `native:${index}`)));
+    voices.forEach((voice, index) => {
+      const quality = voice.localService ? "" : " · online neural";
+      select.append(new Option(`${voice.name}${quality}`, `native:${index}`));
+    });
     const values = [...select.options].map((option) => option.value);
     const participantGender = genderByParticipant[select.dataset.participant];
     const genderedVoices = voices
@@ -408,8 +509,29 @@ function refreshVoiceAssignments() {
           && /aria|jenny|sonia|libby|zira|ava|emma/i.test(voice.name)
         ) || genderedVoices.find(({ voice }) => /^en(?:-|$)/i.test(voice.lang || ""))
       : null;
-    const fallbackIndex = judgeVoice
+    const polishedVoice = genderedVoices.find(({ voice }) =>
+      !voice.localService
+      && /^en(?:-|$)/i.test(voice.lang || "")
+      && /natural|neural|aria|jenny|ava|andrew|guy|sonia|libby/i.test(voice.name)
+    );
+    const turingVoice = select.dataset.participant === "wsl-debater"
+      ? genderedVoices.find(({ voice }) =>
+          /^en-AU$/i.test(voice.lang || "")
+          && /william|james|darren|male|man/i.test(voice.name)
+        ) || genderedVoices.find(({ voice }) =>
+          /^en-AU$/i.test(voice.lang || "")
+          && !/natasha|female|woman/i.test(voice.name)
+        ) || genderedVoices.find(({ voice }) =>
+          /^en(?:-|$)/i.test(voice.lang || "")
+          && /david|mark|william|james|george|ryan|male|man/i.test(voice.name)
+        )
+      : null;
+    const fallbackIndex = polishedVoice
+      ? polishedVoice.index
+      : judgeVoice
       ? judgeVoice.index
+      : turingVoice
+        ? turingVoice.index
       : genderedVoices.length
         ? genderedVoices[speakerIndex % genderedVoices.length].index
         : speakerIndex % voices.length;
@@ -417,7 +539,9 @@ function refreshVoiceAssignments() {
     const saved = localStorage.getItem(`roc-m-voice-${select.dataset.participant}`);
     const applyJudgeCharacterVoice = select.dataset.participant === "robot-judge"
       && !localStorage.getItem("roc-m-judge-character-v1");
-    select.value = applyJudgeCharacterVoice
+    const applyTuringAustralianVoice = select.dataset.participant === "wsl-debater"
+      && !localStorage.getItem("roc-m-turing-australian-v1");
+    select.value = applyJudgeCharacterVoice || applyTuringAustralianVoice
       ? fallback
       : values.includes(previous)
         ? previous
@@ -427,6 +551,10 @@ function refreshVoiceAssignments() {
     if (applyJudgeCharacterVoice) {
       localStorage.setItem(`roc-m-voice-${select.dataset.participant}`, select.value);
       localStorage.setItem("roc-m-judge-character-v1", "true");
+    }
+    if (applyTuringAustralianVoice) {
+      localStorage.setItem(`roc-m-voice-${select.dataset.participant}`, select.value);
+      localStorage.setItem("roc-m-turing-australian-v1", "true");
     }
     select.onchange = () => localStorage.setItem(`roc-m-voice-${select.dataset.participant}`, select.value);
   }
@@ -441,7 +569,8 @@ async function checkRuntime() {
       ["wsl", "WSL", elements.wslStatus, elements.wslStatusDot],
     ]) {
       const runtime = health.runtimes?.[key];
-      statusElement.textContent = `${label}: ${runtime?.online ? `online · ${runtime.models} models` : "offline"}`;
+      const runtimeLabel = runtime?.label || label;
+      statusElement.textContent = `${runtimeLabel}: ${runtime?.online ? `online · ${runtime.models} models` : "offline"}`;
       dotElement.className = `status-dot ${runtime?.online ? "online" : "offline"}`;
     }
     runtimesOnline = Boolean(response.ok && health.online);
