@@ -235,11 +235,76 @@ function buildWordTimings(text, durationMs) {
   return { words, wtimes, wdurations };
 }
 
+// Renders a decoded AudioBuffer through a podcast-style mastering chain
+// (rumble cut -> compression -> makeup gain -> presence/warmth shelving) so
+// debate speech sounds louder and more polished, regardless of TTS source.
+// Runs offline (not realtime), so it adds a little latency but no runtime
+// audio-graph complexity for the caller.
+async function processPodcastAudio(audioBuffer) {
+  const offlineCtx = new OfflineAudioContext(
+    audioBuffer.numberOfChannels,
+    audioBuffer.length,
+    audioBuffer.sampleRate,
+  );
+
+  const source = offlineCtx.createBufferSource();
+  source.buffer = audioBuffer;
+
+  // Cut low-end rumble below typical voice fundamentals.
+  const highpass = offlineCtx.createBiquadFilter();
+  highpass.type = "highpass";
+  highpass.frequency.value = 80;
+
+  // Gentle warmth around low-mids.
+  const lowShelf = offlineCtx.createBiquadFilter();
+  lowShelf.type = "lowshelf";
+  lowShelf.frequency.value = 200;
+  lowShelf.gain.value = 1.5;
+
+  // Presence boost so speech cuts through, podcast-style.
+  const presence = offlineCtx.createBiquadFilter();
+  presence.type = "peaking";
+  presence.frequency.value = 3000;
+  presence.Q.value = 1;
+  presence.gain.value = 3;
+
+  // Tame harsh sibilance from synthetic voices.
+  const highShelf = offlineCtx.createBiquadFilter();
+  highShelf.type = "highshelf";
+  highShelf.frequency.value = 8000;
+  highShelf.gain.value = -2;
+
+  // Even out dynamics so quiet/loud lines sit at a consistent, louder level.
+  const compressor = offlineCtx.createDynamicsCompressor();
+  compressor.threshold.value = -24;
+  compressor.knee.value = 24;
+  compressor.ratio.value = 4;
+  compressor.attack.value = 0.003;
+  compressor.release.value = 0.25;
+
+  // Makeup gain after compression for perceived loudness.
+  const makeupGain = offlineCtx.createGain();
+  makeupGain.gain.value = 1.6;
+
+  source
+    .connect(highpass)
+    .connect(lowShelf)
+    .connect(presence)
+    .connect(highShelf)
+    .connect(compressor)
+    .connect(makeupGain)
+    .connect(offlineCtx.destination);
+
+  source.start(0);
+  return offlineCtx.startRendering();
+}
+
 async function speakAudio(participantId, arrayBuffer, text) {
   const head = heads.get(participantId);
   if (!head) throw new Error("The selected 3D avatar is not ready yet.");
   stop(participantId);
-  const audio = await head.audioCtx.decodeAudioData(arrayBuffer.slice(0));
+  const decoded = await head.audioCtx.decodeAudioData(arrayBuffer.slice(0));
+  const audio = await processPodcastAudio(decoded);
   const timings = buildWordTimings(text, audio.duration * 1000);
   head.speakAudio({ audio, ...timings }, { lipsyncLang: "en" });
   startVolumeLipSync(participantId, audio);
@@ -259,6 +324,7 @@ async function speakHeadTts(participantId, messages) {
         const buffer = audio instanceof ArrayBuffer ? audio : audio?.buffer;
         audio = await head.audioCtx.decodeAudioData(buffer.slice(0));
       }
+      audio = await processPodcastAudio(audio);
       console.log("HeadTTS audio buffer", {
         duration: audio.duration,
         sampleRate: audio.sampleRate,
@@ -438,6 +504,173 @@ async function resumeAudio() {
   }
 }
 
+// --- Studio audio: real-time podcast-style processing for native browser TTS ---
+// Native SpeechSynthesisUtterance audio never enters the Web Audio graph, so it
+// cannot be processed directly. The only way to apply real reverb/echo/
+// compression/limiting to it client-side is to capture the tab's own audio via
+// getDisplayMedia (one-time permission per session) and route the captured
+// stream through a Web Audio effects chain before it reaches the speakers.
+let studioAudioState = null; // { stream, ctx, cleanup() }
+
+function createReverbImpulse(ctx, durationSecs = 2.6, decay = 3.4) {
+  const rate = ctx.sampleRate;
+  const length = Math.max(1, Math.round(rate * durationSecs));
+  const impulse = ctx.createBuffer(2, length, rate);
+  for (let channel = 0; channel < 2; channel += 1) {
+    const data = impulse.getChannelData(channel);
+    for (let i = 0; i < length; i += 1) {
+      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, decay);
+    }
+  }
+  return impulse;
+}
+
+function buildStudioGraph(ctx, sourceNode) {
+  const highpass = ctx.createBiquadFilter();
+  highpass.type = "highpass";
+  highpass.frequency.value = 80;
+
+  const lowShelf = ctx.createBiquadFilter();
+  lowShelf.type = "lowshelf";
+  lowShelf.frequency.value = 200;
+  lowShelf.gain.value = 2;
+
+  const presence = ctx.createBiquadFilter();
+  presence.type = "peaking";
+  presence.frequency.value = 3000;
+  presence.Q.value = 1;
+  presence.gain.value = 3.5;
+
+  const highShelf = ctx.createBiquadFilter();
+  highShelf.type = "highshelf";
+  highShelf.frequency.value = 8000;
+  highShelf.gain.value = -2;
+
+  const toneBus = ctx.createGain();
+  toneBus.gain.value = 1;
+
+  sourceNode.connect(highpass).connect(lowShelf).connect(presence).connect(highShelf).connect(toneBus);
+
+  const mixBus = ctx.createGain();
+  mixBus.gain.value = 1;
+
+  // Dry path.
+  const dryGain = ctx.createGain();
+  dryGain.gain.value = 0.85;
+  toneBus.connect(dryGain).connect(mixBus);
+
+  // Slap-back echo: feedback delay loop, noticeably audible.
+  const echoDelay = ctx.createDelay(1.0);
+  echoDelay.delayTime.value = 0.22;
+  const echoFeedback = ctx.createGain();
+  echoFeedback.gain.value = 0.38;
+  const echoWet = ctx.createGain();
+  echoWet.gain.value = 0.45;
+  toneBus.connect(echoDelay);
+  echoDelay.connect(echoFeedback).connect(echoDelay);
+  echoDelay.connect(echoWet).connect(mixBus);
+
+  // Algorithmic reverb tail via convolver, mixed in for a "big room" podcast feel.
+  const reverb = ctx.createConvolver();
+  reverb.buffer = createReverbImpulse(ctx);
+  const reverbWet = ctx.createGain();
+  reverbWet.gain.value = 0.55;
+  toneBus.connect(reverb).connect(reverbWet).connect(mixBus);
+
+  // Cool, noticeable compression (moderate ratio/knee, musical attack/release).
+  const compressor = ctx.createDynamicsCompressor();
+  compressor.threshold.value = -26;
+  compressor.knee.value = 18;
+  compressor.ratio.value = 6;
+  compressor.attack.value = 0.004;
+  compressor.release.value = 0.22;
+
+  const makeupGain = ctx.createGain();
+  makeupGain.gain.value = 2.1;
+
+  // Brick-wall limiter so the boosted, wetter signal never clips.
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -2;
+  limiter.knee.value = 0;
+  limiter.ratio.value = 20;
+  limiter.attack.value = 0.001;
+  limiter.release.value = 0.08;
+
+  mixBus.connect(compressor).connect(makeupGain).connect(limiter).connect(ctx.destination);
+
+  return { highpass, compressor, makeupGain, limiter };
+}
+
+async function enableStudioAudio() {
+  if (studioAudioState) return { ok: true };
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    console.warn("Tab audio capture is not supported in this browser.");
+    return { ok: false, reason: "unsupported" };
+  }
+  // Create + resume the AudioContext synchronously within this click handler,
+  // before the getDisplayMedia await. Creating it after an await can lose the
+  // "user gesture" the autoplay policy needs, leaving it stuck suspended (no
+  // sound at all, with no error).
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  try {
+    await ctx.resume();
+  } catch (error) {
+    console.warn("Could not resume studio AudioContext", error);
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: { suppressLocalAudioPlayback: true, echoCancellation: false, noiseSuppression: false },
+      preferCurrentTab: true,
+      selfBrowserSurface: "include",
+    });
+  } catch (error) {
+    console.warn("Studio audio permission was not granted", error);
+    await ctx.close().catch(() => {});
+    return { ok: false, reason: "denied" };
+  }
+  const videoTrack = stream.getVideoTracks()[0];
+  const displaySurface = videoTrack?.getSettings?.().displaySurface;
+  videoTrack?.stop();
+  const audioTracks = stream.getAudioTracks();
+  if (!audioTracks.length) {
+    stream.getTracks().forEach((track) => track.stop());
+    await ctx.close().catch(() => {});
+    console.warn("Selected share did not include audio; pick 'This tab' and check 'Share tab audio'.");
+    return { ok: false, reason: "no-audio-track" };
+  }
+  const audioSettings = audioTracks[0].getSettings?.() || {};
+  console.log("Studio audio capture settings", { displaySurface, ...audioSettings });
+  const wrongSurface = displaySurface && displaySurface !== "browser";
+  if (wrongSurface) {
+    console.warn(
+      `Studio audio: shared surface was "${displaySurface}", not the current tab. ` +
+      "Pick the 'This Tab' option in the picker for reliable capture.",
+    );
+  }
+  // Resume again post-capture in case the permission prompt suspended it.
+  await ctx.resume().catch(() => {});
+  const sourceNode = ctx.createMediaStreamSource(stream);
+  buildStudioGraph(ctx, sourceNode);
+  const cleanup = () => {
+    stream.getTracks().forEach((track) => track.stop());
+    ctx.close().catch(() => {});
+    studioAudioState = null;
+  };
+  audioTracks[0].addEventListener("ended", cleanup);
+  studioAudioState = { stream, ctx, cleanup, displaySurface };
+  return { ok: true, wrongSurface, displaySurface, contextState: ctx.state };
+}
+
+function disableStudioAudio() {
+  studioAudioState?.cleanup();
+}
+
+function studioAudioEnabled() {
+  return Boolean(studioAudioState);
+}
+
 window.talkingAvatars = {
   ready: (participantId) => heads.has(participantId),
   audioContext: (participantId) => heads.get(participantId)?.audioCtx || null,
@@ -456,6 +689,9 @@ window.talkingAvatars = {
   resumeAudio,
   setError: (participantId, message) => setStatus(participantId, message, "error"),
   getHead: (participantId) => heads.get(participantId) || null,
+  enableStudioAudio,
+  disableStudioAudio,
+  studioAudioEnabled,
 };
 
 function animateBreathing(now) {

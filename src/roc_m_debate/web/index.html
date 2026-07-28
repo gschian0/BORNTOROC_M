@@ -36,7 +36,6 @@
     </div>
     <div class="runtime-list" aria-live="polite">
       <div class="runtime"><span class="status-dot" id="windowsStatusDot"></span><span id="windowsRuntimeStatus">Windows: checking</span></div>
-      <div class="runtime"><span class="status-dot" id="wslStatusDot"></span><span id="wslRuntimeStatus">WSL: checking</span></div>
     </div>
   </header>
 
@@ -75,7 +74,9 @@
         </div>
         <input id="speechRate" type="range" min="0.7" max="1.4" step="0.1" value="1">
         <button id="stopSpeech" type="button">Stop audio</button>
+        <button id="studioAudioButton" type="button">Enable studio audio</button>
         <p class="speech-status" id="speechStatus" aria-live="polite">Audio ready</p>
+        <p class="speech-status" id="studioAudioStatus" aria-live="polite">Studio audio: off (native voice only)</p>
 
         <div class="neural-heading">
           <h2>Speaker voices</h2>

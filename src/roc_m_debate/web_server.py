@@ -17,6 +17,10 @@ from .tts import LocalTTS
 STATIC_DIR = Path(__file__).with_name("web")
 TALKINGHEAD_DIR = Path(__file__).parents[2] / "vendor" / "TalkingHead"
 HEADTTS_DIR = Path(__file__).parents[2] / "vendor" / "HeadTTS"
+# Kokoro TTS runs as a separate local process (see the sibling Local_Coding_AI
+# project's tts_server.py, an OpenAI-compatible fastkokoro server). We call it
+# over loopback HTTP rather than bundling a duplicate copy of the model here.
+KOKORO_BASE_URL = "http://127.0.0.1:18880"
 CONTENT_TYPES = {
     ".css": "text/css; charset=utf-8",
     ".glb": "model/gltf-binary",
@@ -46,6 +50,9 @@ class DebateHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/tts/status":
             self._json_response(200, self.server.tts.status())
+            return
+        if self.path == "/api/voice/status":
+            self._voice_status()
             return
         if self.path.startswith("/talkinghead/"):
             relative = self.path.removeprefix("/talkinghead/")
@@ -106,6 +113,9 @@ class DebateHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/tts/speak":
             self._speak()
+            return
+        if self.path == "/api/voice-synthesize":
+            self._voice_synthesize()
             return
         if self.path != "/api/debate":
             self.send_error(404)
@@ -204,6 +214,52 @@ class DebateHandler(BaseHTTPRequestHandler):
             self.wfile.write(audio)
         except (RuntimeError, ValueError) as error:
             self._json_response(400, {"error": str(error)})
+
+    def _voice_status(self) -> None:
+        try:
+            with urllib.request.urlopen(f"{KOKORO_BASE_URL}/health", timeout=2) as response:
+                online = response.status == 200
+        except (OSError, urllib.error.URLError):
+            online = False
+        self._json_response(200, {"online": online, "base_url": KOKORO_BASE_URL})
+
+    def _voice_synthesize(self) -> None:
+        # Proxies to the local Kokoro TTS server (a separate process; see
+        # KOKORO_BASE_URL) so the browser never talks cross-origin to it
+        # directly, and so we can add a clean fallback story if it's offline.
+        try:
+            payload = self._read_json(64 * 1024)
+            text = str(payload.get("text") or payload.get("input") or "").strip()
+            if not text:
+                raise ValueError("No text provided to synthesize.")
+            base_url = str(payload.get("ttsBaseUrl") or KOKORO_BASE_URL).rstrip("/")
+            request_body = json.dumps({
+                "model": str(payload.get("ttsModel") or "kokoro"),
+                "input": text,
+                "voice": str(payload.get("voice") or payload.get("ttsVoice") or "af_heart"),
+                "lang": str(payload.get("lang") or "en-us"),
+                "speed": float(payload.get("speed", 1.0)),
+                "response_format": "wav",
+            }).encode("utf-8")
+            request = urllib.request.Request(
+                f"{base_url}/v1/audio/speech",
+                data=request_body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=30) as response:
+                audio = response.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(audio)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Tts-Base-Url", base_url)
+            self.end_headers()
+            self.wfile.write(audio)
+        except (ValueError, TypeError) as error:
+            self._json_response(400, {"error": str(error)})
+        except (OSError, urllib.error.URLError) as error:
+            self._json_response(502, {"error": f"Kokoro voice backend unavailable: {error}"})
 
     def _read_json(self, maximum: int) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0"))

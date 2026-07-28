@@ -14,13 +14,13 @@ const elements = {
   generationStats: document.querySelector("#generationStats"),
   windowsStatus: document.querySelector("#windowsRuntimeStatus"),
   windowsStatusDot: document.querySelector("#windowsStatusDot"),
-  wslStatus: document.querySelector("#wslRuntimeStatus"),
-  wslStatusDot: document.querySelector("#wslStatusDot"),
   autoSpeak: document.querySelector("#autoSpeak"),
   quantMode: document.querySelector("#quantMode"),
   rate: document.querySelector("#speechRate"),
   rateOutput: document.querySelector("#rateOutput"),
   stopSpeech: document.querySelector("#stopSpeech"),
+  studioAudioButton: document.querySelector("#studioAudioButton"),
+  studioAudioStatus: document.querySelector("#studioAudioStatus"),
   speechStatus: document.querySelector("#speechStatus"),
   speakerVoices: [...document.querySelectorAll(".speaker-voice")],
   audienceRebuttal: document.querySelector("#audienceRebuttal"),
@@ -45,6 +45,69 @@ const speakerRate = { "windows-debater": 1, "wsl-debater": 1, "glm-debater": 0.9
 const retroPitch = { "windows-debater": 1.18, "wsl-debater": 0.72, "glm-debater": 0.62, "robot-judge": 0.82 };
 const retroRate = { "windows-debater": 1.12, "wsl-debater": 0.96, "glm-debater": 0.9, "robot-judge": 0.84 };
 const speechText = (text) => text.replace(/[*#_`]/g, "").replace(/\s+/g, " ").trim();
+
+// Local Kokoro voice backend (see roc_m_debate/web_server.py:_voice_synthesize,
+// which proxies to a separately-run Kokoro TTS process). This is the primary
+// debate voice path: it returns real WAV audio that flows through
+// window.talkingAvatars.speakAudio(), which already applies the podcast-style
+// reverb/echo/compression/limiting chain. Native SpeechSynthesis is only used
+// as a fallback if the Kokoro backend is offline, or in retro/low-bit mode.
+const kokoroVoices = {
+  "windows-debater": "af_bella",
+  "glm-debater": "am_michael",
+  "wsl-debater": "am_onyx",
+  "robot-judge": "af_nicole",
+};
+let kokoroAvailable = null; // null = not checked yet this session
+
+async function checkKokoroAvailable() {
+  if (kokoroAvailable !== null) return kokoroAvailable;
+  try {
+    const response = await fetch("/api/voice/status", { signal: AbortSignal.timeout(2000) });
+    const data = await response.json();
+    kokoroAvailable = Boolean(data.online);
+  } catch (error) {
+    kokoroAvailable = false;
+  }
+  return kokoroAvailable;
+}
+
+async function speakKokoro(text, participantId, speaker, textElement) {
+  const voice = kokoroVoices[participantId] || "af_heart";
+  const speed = Math.min(1.4, Math.max(0.7, Number(elements.rate.value) * (speakerRate[participantId] || 1)));
+  elements.speechStatus.textContent = `Speaking (Kokoro): ${speaker}`;
+  const response = await fetch("/api/voice-synthesize", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, voice, speed }),
+  });
+  if (!response.ok) {
+    const detail = await response.json().catch(() => ({}));
+    throw new Error(detail.error || `Kokoro voice backend error (${response.status})`);
+  }
+  const arrayBuffer = await response.arrayBuffer();
+  revealThrough(textElement, text, 1, 1);
+  await window.talkingAvatars?.speakAudio(participantId, arrayBuffer, text);
+  window.talkingAvatars?.stop(participantId);
+  elements.speechStatus.textContent = "Audio ready";
+}
+
+async function speak(text, participantId, speaker, textElement) {
+  await window.talkingAvatars?.resumeAudio?.();
+  if (!text) return;
+  window.talkingAvatars?.setEmotionFromText?.(participantId, text);
+  const isCompressedVoice = elements.quantMode.value !== "standard";
+  if (!isCompressedVoice && await checkKokoroAvailable()) {
+    try {
+      await speakKokoro(text, participantId, speaker, textElement);
+      return;
+    } catch (error) {
+      console.warn("Kokoro voice failed, falling back to native voice for this turn", error);
+      elements.speechStatus.textContent = `Kokoro unavailable (${error.message}); using native voice`;
+    }
+  }
+  await speakNative(text, participantId, speaker, textElement);
+}
 
 const savedAutoSpeak = localStorage.getItem("roc-m-auto-speak");
 if (savedAutoSpeak !== null) elements.autoSpeak.checked = savedAutoSpeak === "true";
@@ -76,11 +139,9 @@ function revealThrough(element, text, spokenIndex, spokenLength) {
   elements.transcript.scrollTop = elements.transcript.scrollHeight;
 }
 
-async function speak(text, participantId, speaker, textElement) {
-  await window.talkingAvatars?.resumeAudio?.();
+async function speakNative(text, participantId, speaker, textElement) {
   const assignment = elements.speakerVoices.find((select) => select.dataset.participant === participantId)?.value;
   if (!("speechSynthesis" in window) || !text) return;
-  window.talkingAvatars?.setEmotionFromText?.(participantId, text);
   const nativeIndex = assignment?.startsWith("native:") ? Number(assignment.slice(7)) : 0;
   const assignedVoice = voices[nativeIndex] || voices[0] || null;
   const isCompressedVoice = elements.quantMode.value !== "standard";
@@ -480,6 +541,30 @@ elements.stopSpeech.addEventListener("click", () => {
   clearSpeechQueue();
   elements.speechStatus.textContent = "Audio stopped";
 });
+elements.studioAudioButton?.addEventListener("click", async () => {
+  if (window.talkingAvatars?.studioAudioEnabled?.()) {
+    window.talkingAvatars.disableStudioAudio();
+    elements.studioAudioStatus.textContent = "Studio audio: off (native voice only)";
+    elements.studioAudioButton.textContent = "Enable studio audio";
+    return;
+  }
+  elements.studioAudioStatus.textContent = "Studio audio: pick \"This Tab\" and keep \"Share tab audio\" checked...";
+  const result = await window.talkingAvatars?.enableStudioAudio?.();
+  if (result?.ok) {
+    elements.studioAudioStatus.textContent = result.wrongSurface
+      ? `Studio audio: on, but shared "${result.displaySurface}" instead of This Tab \u2014 disable and redo, picking "This Tab"`
+      : "Studio audio: on (reverb + echo + compression + limiting)";
+    elements.studioAudioButton.textContent = "Disable studio audio";
+  } else {
+    const reasons = {
+      unsupported: "not supported in this browser",
+      denied: "permission denied or cancelled",
+      "no-audio-track": "no audio was shared \u2014 check \"Share tab audio\"",
+    };
+    elements.studioAudioStatus.textContent =
+      `Studio audio: off (${reasons[result?.reason] || "unknown error"}); native voice only`;
+  }
+});
 elements.rate.addEventListener("input", () => { elements.rateOutput.value = `${Number(elements.rate.value).toFixed(1)}x`; });
 
 function refreshVoiceAssignments() {
@@ -600,7 +685,6 @@ async function checkRuntime() {
     const health = await response.json();
     for (const [key, label, statusElement, dotElement] of [
       ["windows", "Windows", elements.windowsStatus, elements.windowsStatusDot],
-      ["wsl", "WSL", elements.wslStatus, elements.wslStatusDot],
     ]) {
       const runtime = health.runtimes?.[key];
       const runtimeLabel = runtime?.label || label;
@@ -611,9 +695,7 @@ async function checkRuntime() {
   } catch {
     runtimesOnline = false;
     elements.windowsStatus.textContent = "Windows: unavailable";
-    elements.wslStatus.textContent = "WSL: unavailable";
     elements.windowsStatusDot.className = "status-dot offline";
-    elements.wslStatusDot.className = "status-dot offline";
   }
   elements.start.disabled = !runtimesOnline;
 }
