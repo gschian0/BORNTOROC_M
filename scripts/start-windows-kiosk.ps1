@@ -9,7 +9,7 @@ $repoDir = Split-Path -Parent $PSScriptRoot
 $url = "http://127.0.0.1:$Port/"
 
 $env:UV_PROJECT_ENVIRONMENT = Join-Path $repoDir ".venv-windows"
-$env:OLLAMA_MAX_LOADED_MODELS = "3"
+$env:OLLAMA_MAX_LOADED_MODELS = "4"
 $env:OLLAMA_NUM_PARALLEL = "1"
 $env:OLLAMA_KV_CACHE_TYPE = "q8_0"
 $env:OLLAMA_FLASH_ATTENTION = "1"
@@ -70,4 +70,10 @@ if (-not $NoBrowser) {
         "--no-first-run"
     )
 }
-Wait-Process -Id $ui.Id
+try {
+    Wait-Process -Id $ui.Id
+} finally {
+    if ($ui -and -not $ui.HasExited) {
+        Stop-Process -Id $ui.Id
+    }
+}

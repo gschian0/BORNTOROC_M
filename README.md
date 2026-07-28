@@ -13,6 +13,34 @@ A local, private Windows-versus-Linux debate for this HP OmniBook Ultra 14:
 > Ryzen AI Max processors and `gfx1151`. This project uses detected hardware rather
 > than applying Strix Halo-specific assumptions to the 880M.
 
+## Run it
+
+Open this repository folder in File Explorer, right-click inside the folder,
+choose **Open in Terminal**, and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\start-windows-kiosk.ps1
+```
+
+The launcher starts Ollama when needed, confirms the four standard models are
+installed, starts the debate app at `http://127.0.0.1:8767`, and opens Edge in
+full-screen kiosk mode. Close the terminal or press `Ctrl+C` to stop the UI.
+Use `-NoBrowser` to start the server without opening Edge:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\start-windows-kiosk.ps1 -NoBrowser
+```
+
+On a new Windows installation, run this once before the everyday command:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
+```
+
+That installs or checks `uv` and Ollama, creates `.venv-windows`, configures
+four loaded-model slots, and downloads the required model set. Subsequent runs
+only need `start-windows-kiosk.ps1`.
+
 ## Runtime layout
 
 - Ada, the female debater, uses Windows Ollama at `127.0.0.1:11434`.
@@ -34,7 +62,7 @@ uv run roc-m-debate "Should we all get into the AI clown car? How many can we fi
 ollama ps
 ```
 
-The script installs `uv` and Ollama through WinGet, enables Vulkan, allows three
+The script installs `uv` and Ollama through WinGet, enables Vulkan, allows four
 loaded models, uses a lower-memory Q8 KV cache, downloads the models, and creates
 the Python environment. Restart Ollama after changing its user environment
 variables manually.

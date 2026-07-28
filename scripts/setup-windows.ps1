@@ -25,13 +25,13 @@ if (-not (Get-Command ollama -ErrorAction SilentlyContinue)) {
     throw "Ollama was installed but is not on PATH yet. Open a new PowerShell and rerun this script."
 }
 
-[Environment]::SetEnvironmentVariable("OLLAMA_MAX_LOADED_MODELS", "2", "User")
+[Environment]::SetEnvironmentVariable("OLLAMA_MAX_LOADED_MODELS", "4", "User")
 [Environment]::SetEnvironmentVariable("OLLAMA_NUM_PARALLEL", "1", "User")
 [Environment]::SetEnvironmentVariable("OLLAMA_KV_CACHE_TYPE", "q8_0", "User")
 [Environment]::SetEnvironmentVariable("OLLAMA_FLASH_ATTENTION", "1", "User")
 [Environment]::SetEnvironmentVariable("OLLAMA_VULKAN", "1", "User")
 [Environment]::SetEnvironmentVariable("OLLAMA_IGPU_ENABLE", "1", "User")
-$env:OLLAMA_MAX_LOADED_MODELS = "2"
+$env:OLLAMA_MAX_LOADED_MODELS = "4"
 $env:OLLAMA_NUM_PARALLEL = "1"
 $env:OLLAMA_KV_CACHE_TYPE = "q8_0"
 $env:OLLAMA_FLASH_ATTENTION = "1"

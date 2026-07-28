@@ -180,6 +180,33 @@ class DebateTemplateTests(unittest.TestCase):
         self.assertEqual(["Ada", "Marcus", "Judge"], [event["speaker"] for event in completed])
         self.assertEqual("complete", events[-1]["type"])
 
+    def test_rebuttal_remembers_and_builds_on_opening_stance(self) -> None:
+        server = self.start_routed_server("My established opening stance.")
+        endpoint = f"http://127.0.0.1:{server.server_port}"
+        settings = Settings(
+            runtimes=(RuntimeConfig("windows", "Windows", endpoint),),
+            rounds=2,
+            context_length=512,
+            max_tokens=40,
+            thinking=False,
+            temperature=0.5,
+            debaters=(Debater("ada", "Ada", "small-model", "evidence", "system", "windows"),),
+            judge=Debater("judge", "Judge", "small-model", "judge", "system", "windows"),
+        )
+
+        list(debate_events(settings, "Test topic"))
+
+        rebuttal_prompts = [
+            payload["prompt"]
+            for payload in server.payloads  # type: ignore[attr-defined]
+            if "This is the rebuttal phase" in payload.get("prompt", "")
+        ]
+        self.assertEqual(1, len(rebuttal_prompts))
+        self.assertIn("Your established position from your earlier turn", rebuttal_prompts[0])
+        self.assertIn("My established opening stance.", rebuttal_prompts[0])
+        self.assertIn("Maintain that established conclusion", rebuttal_prompts[0])
+        self.assertIn("Build it forward", rebuttal_prompts[0])
+
 
 if __name__ == "__main__":
     unittest.main()

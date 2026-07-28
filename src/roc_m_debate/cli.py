@@ -240,6 +240,14 @@ def debate_events(
     if continue_from_verdict and transcript:
         transcript_list = [(entry["speaker"], entry["text"]) for entry in transcript if isinstance(entry, dict)]
         yield {"type": "status", "message": "Continuing debate from audience rebuttal"}
+    established_arguments: dict[str, str] = {}
+    for debater in settings.debaters:
+        prior_statements = [
+            text for speaker, text in transcript_list
+            if speaker == debater.name and text.strip()
+        ]
+        if prior_statements:
+            established_arguments[debater.participant_id] = prior_statements[-1]
     round_plan = (
         ((1, "rebuttal"),)
         if continue_from_verdict
@@ -259,6 +267,23 @@ def debate_events(
         for debater in settings.debaters:
             runtime = registry.runtime(debater.runtime)
             history = format_transcript(transcript_list) or "No previous arguments."
+            established_argument = established_arguments.get(debater.participant_id)
+            continuity_section = (
+                "\n\nYour established position from your earlier turn:\n"
+                f"{established_argument}\n\n"
+                "Maintain that established conclusion. Do not reverse, soften into a generic "
+                "compromise, or restart the argument. Build it forward: add a new mechanism, "
+                "piece of evidence, consequence, or limiting condition, then directly answer "
+                "the strongest opposing claim. If an opponent exposed a real weakness, refine "
+                "the reasoning while keeping the same core stance."
+                if established_argument else ""
+            )
+            stance_instruction = (
+                "Continue from your established stance and deepen it. "
+                if established_argument else
+                "Decide your stance independently from the question and available reasoning. "
+                "Do not assume you must support, oppose, or compromise. "
+            )
             rebuttal_section = ""
             if audience_rebuttal:
                 if continue_from_verdict:
@@ -278,9 +303,8 @@ def debate_events(
                 f"Debate topic: {topic}\n"
                 f"Your analytical lens: {debater.position}\n"
                 f"This is the {phase} phase, round {round_number} of {displayed_rounds}.\n\n"
-                f"Debate so far:\n{history}{rebuttal_section}\n\n"
-                "Decide your stance independently from the question and available reasoning. "
-                "Do not assume you must support, oppose, or compromise. State the conclusion "
+                f"Debate so far:\n{history}{rebuttal_section}{continuity_section}\n\n"
+                f"{stance_instruction}State the conclusion "
                 "you actually reach, give a concise argument, and address the strongest prior "
                 "point without pretending to be another participant. Use at most 100 words "
                 "and finish your last sentence within that limit.\n\n"
@@ -335,6 +359,8 @@ def debate_events(
             size_gb = registry.model_size_gb(debater.runtime, debater.model)
             response = _clean_model_response(raw_response)
             transcript_list.append((debater.name, response))
+            if phase == "opening" and response:
+                established_arguments[debater.participant_id] = response
             yield {
                 "type": "turn_end",
                 "speaker": debater.name,

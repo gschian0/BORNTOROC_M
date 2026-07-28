@@ -16,10 +16,193 @@ const nativeMouthTimers = new Map();
 const nativeSpeechLoops = new Map();
 const audioEnvelopeFrames = new Map();
 const volumeLipSyncFrames = new Map();
-const breathingBones = new Map();
-const breathingState = new Map();
 const lowBitNoiseBones = new Map();
 const lowBitNoiseState = new Map();
+
+class MoreauEngine {
+  constructor({ compressed = false } = {}) {
+    this.compressed = compressed;
+    this.breathingBones = new Map();
+    this.breathingState = new Map();
+    this.idleBones = new Map();
+    this.idleState = new Map();
+    this.avatarHeads = new Map();
+    this.microExpressionState = new Map();
+  }
+
+  articulate(head, jawValue, mouthValue) {
+    if (!head?.mtAvatar) return;
+    for (const [morph, value] of [
+      [head.mtAvatar.jawOpen, jawValue],
+      [head.mtAvatar.mouthOpen, mouthValue],
+    ]) {
+      if (!morph) continue;
+      morph.value = value;
+      morph.applied = value;
+      for (let index = 0; index < morph.ms.length; index += 1) {
+        morph.ms[index][morph.is[index]] = value;
+      }
+      morph.needsUpdate = true;
+    }
+  }
+
+  express(head, text) {
+    if (!head || !text) return;
+    const emotion = inferTextEmotion(text);
+    const shapes = {
+      hopeful: { mouthSmile: 0.22, browInnerUp: 0.12, eyeSquintLeft: 0.08, eyeSquintRight: 0.08 },
+      concerned: { browInnerUp: 0.24, eyeWideLeft: 0.1, eyeWideRight: 0.1, mouthPressLeft: 0.12, mouthPressRight: 0.12 },
+      determined: { browDownLeft: 0.2, browDownRight: 0.2, eyeSquintLeft: 0.08, eyeSquintRight: 0.08, mouthPressLeft: 0.14, mouthPressRight: 0.14 },
+      somber: { browInnerUp: 0.2, mouthFrownLeft: 0.18, mouthFrownRight: 0.18, eyesLookDown: 0.08 },
+      skeptical: { browDownLeft: 0.12, browOuterUpRight: 0.16, eyeSquintLeft: 0.12, mouthPressLeft: 0.1 },
+    };
+    this.resetExpression(head);
+    for (const [shape, value] of Object.entries(shapes[emotion.name] || {})) {
+      head.setFixedValue?.(shape, value * emotion.intensity);
+    }
+  }
+
+  resetExpression(head) {
+    for (const shape of [
+      "mouthSmile", "mouthFrownLeft", "mouthFrownRight", "mouthPressLeft",
+      "mouthPressRight", "browInnerUp", "browDownLeft", "browDownRight",
+      "browOuterUpRight", "eyeSquintLeft", "eyeSquintRight", "eyeWideLeft",
+      "eyeWideRight", "eyesLookDown",
+    ]) {
+      head?.setFixedValue?.(shape, null);
+    }
+  }
+
+  awaken(participantId, chestBone, headBone = null, avatarHead = null) {
+    if (chestBone) this.breathingBones.set(participantId, chestBone);
+    if (headBone) this.idleBones.set(participantId, headBone);
+    if (avatarHead) this.avatarHeads.set(participantId, avatarHead);
+    this.breathingState.set(participantId, {
+      y: 0,
+      z: 0,
+      phase: Math.random() * Math.PI * 2,
+      seed: [...participantId].reduce((sum, char) => sum + char.charCodeAt(0), 0),
+      bornAt: performance.now(),
+    });
+    this.idleState.set(participantId, { x: 0, y: 0, z: 0 });
+    this.microExpressionState.set(participantId, {
+      count: 0,
+      nextAt: performance.now() + 1400 + Math.random() * 2200,
+    });
+  }
+
+  breathe(now) {
+    for (const [participantId, bone] of this.breathingBones) {
+      const state = this.breathingState.get(participantId);
+      if (!state) continue;
+      bone.position.y -= state.y;
+      bone.position.z -= state.z;
+
+      const age = now - state.bornAt;
+      const speaking = document.querySelector(`[data-participant="${participantId}"]`)?.dataset.state === "speaking";
+      const cycle = now / (speaking ? 2400 : 3900) + state.phase;
+      // Three-wave life signal: respiration gives the main motion, its second
+      // harmonic keeps the chest from looking mechanical, and a very small
+      // pulse supplies persistent living micro-motion.
+      const respiration = (Math.sin(cycle) + 1) / 2;
+      const harmonic = Math.sin(cycle * 2 + state.phase * 0.37) * 0.09;
+      const lifePulse = Math.sin(now / 760 + state.seed) * 0.025;
+      const ordinaryBreath = Math.max(0, Math.min(1, respiration + harmonic + lifePulse));
+
+      // First Breath: begin in stillness, receive one deliberate breath, then
+      // settle into an individual rhythm. This uses the shared creation-myth
+      // motif of breath animating form without depicting one specific faith.
+      const stillnessMs = 420;
+      const firstBreathMs = 2200;
+      let inhale = ordinaryBreath;
+      if (age < stillnessMs) {
+        inhale = 0;
+      } else if (age < stillnessMs + firstBreathMs) {
+        inhale = Math.sin(((age - stillnessMs) / firstBreathMs) * Math.PI);
+      } else if (age < stillnessMs + firstBreathMs + 1200) {
+        const blend = (age - stillnessMs - firstBreathMs) / 1200;
+        inhale = ordinaryBreath * blend;
+      }
+
+      const breathNoise = this.compressed
+        ? hashNoise(state.seed + Math.floor(now / 260)) * (speaking ? 0.0012 : 0.00065)
+        : 0;
+      state.y = Math.max(0, inhale * (speaking ? 0.006 : 0.0035) + breathNoise);
+      state.z = Math.max(0, inhale * (speaking ? 0.0045 : 0.0025) + breathNoise * 0.72);
+      bone.position.y += state.y;
+      bone.position.z += state.z;
+    }
+
+    const profiles = {
+      "windows-debater": { speed: 5100, x: 0.003, y: 0.009, z: 0.004, phase: 0.2 },
+      "glm-debater": { speed: 6900, x: 0.007, y: 0.006, z: 0.003, phase: 1.7 },
+      "wsl-debater": { speed: 4300, x: 0.004, y: 0.01, z: 0.013, phase: 3.1 },
+      "robot-judge": { speed: 8200, x: 0.002, y: 0.003, z: 0.0015, phase: 4.4 },
+    };
+    for (const [participantId, bone] of this.idleBones) {
+      const state = this.idleState.get(participantId);
+      const profile = profiles[participantId];
+      if (!state || !profile) continue;
+      bone.rotation.x -= state.x;
+      bone.rotation.y -= state.y;
+      bone.rotation.z -= state.z;
+      const speaking = document.querySelector(`[data-participant="${participantId}"]`)?.dataset.state === "speaking";
+      const gain = speaking ? 0.18 : 1;
+      const cycle = now / profile.speed * Math.PI * 2 + profile.phase;
+      state.x = Math.sin(cycle * 0.53) * profile.x * gain;
+      state.y = Math.sin(cycle) * profile.y * gain;
+      state.z = Math.sin(cycle * 0.71 + 0.8) * profile.z * gain;
+      bone.rotation.x += state.x;
+      bone.rotation.y += state.y;
+      bone.rotation.z += state.z;
+    }
+
+    const muscleProfiles = {
+      "windows-debater": ["browOuterUpLeft", "cheekSquintRight", "mouthDimpleLeft"],
+      "glm-debater": ["browDownLeft", "noseSneerRight", "mouthDimpleRight"],
+      "wsl-debater": ["browOuterUpRight", "cheekSquintLeft", "mouthDimpleLeft"],
+      "robot-judge": ["browInnerUp", "cheekSquintRight", "noseSneerLeft"],
+    };
+    for (const [participantId, head] of this.avatarHeads) {
+      const state = this.microExpressionState.get(participantId);
+      const muscles = muscleProfiles[participantId];
+      if (!state || !muscles || now < state.nextAt) continue;
+      const seed = [...participantId].reduce((sum, char) => sum + char.charCodeAt(0), 0);
+      const muscle = muscles[Math.abs(Math.floor(hashNoise(seed + state.count) * 1000)) % muscles.length];
+      const speaking = document.querySelector(`[data-participant="${participantId}"]`)?.dataset.state === "speaking";
+      const amplitude = (speaking ? 0.025 : 0.045)
+        + Math.abs(hashNoise(seed + state.count + 0.37)) * 0.018;
+      head.setValue?.(muscle, amplitude, 420 + Math.abs(hashNoise(seed + state.count + 0.73)) * 520);
+      state.count += 1;
+      // Irregular spacing prevents the face from settling into an obvious loop.
+      state.nextAt = now + 1800 + Math.abs(hashNoise(seed + state.count + 1.11)) * 3600;
+    }
+  }
+}
+
+const moreauEngine = new MoreauEngine({ compressed: lowBitMode });
+
+function inferTextEmotion(text) {
+  const words = text.toLowerCase().match(/[a-z']+/g) || [];
+  const lexicons = {
+    hopeful: /\b(benefit|better|improve|hope|progress|success|solution|opportunity|positive|effective)\b/g,
+    concerned: /\b(risk|danger|threat|uncertain|concern|harm|bias|failure|vulnerable|warning)\b/g,
+    determined: /\b(must|wrong|reject|cannot|critical|demand|require|strongly|essential|fundamental)\b/g,
+    somber: /\b(loss|death|suffer|tragedy|grief|damage|displace|inequality|worse|decline)\b/g,
+    skeptical: /\b(however|but|assumption|overlook|weak|doubt|claim|evidence|instead|yet)\b/g,
+  };
+  const scores = Object.fromEntries(
+    Object.entries(lexicons).map(([name, pattern]) => [name, (text.toLowerCase().match(pattern) || []).length]),
+  );
+  const [name, hits] = Object.entries(scores).sort((left, right) => right[1] - left[1])[0] || ["neutral", 0];
+  // Longer arguments need more consistent cues before the face commits to an
+  // emotion; this makes expression depend on both vocabulary and text length.
+  const evidenceNeeded = Math.max(1.5, Math.sqrt(words.length) / 3);
+  return {
+    name: hits ? name : "neutral",
+    intensity: hits ? Math.max(0.3, Math.min(1, hits / evidenceNeeded)) : 0,
+  };
+}
 
 function hashNoise(seed) {
   const value = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
@@ -106,21 +289,7 @@ function startNativeSpeech(participantId) {
 }
 
 function setMouthOpen(head, jawValue, mouthValue) {
-  if (!head?.mtAvatar) return;
-  const jaw = head.mtAvatar.jawOpen;
-  const mouth = head.mtAvatar.mouthOpen;
-  if (jaw) {
-    jaw.value = jawValue;
-    jaw.applied = jawValue;
-    for (let i = 0; i < jaw.ms.length; i++) jaw.ms[i][jaw.is[i]] = jawValue;
-    jaw.needsUpdate = true;
-  }
-  if (mouth) {
-    mouth.value = mouthValue;
-    mouth.applied = mouthValue;
-    for (let i = 0; i < mouth.ms.length; i++) mouth.ms[i][mouth.is[i]] = mouthValue;
-    mouth.needsUpdate = true;
-  }
+  moreauEngine.articulate(head, jawValue, mouthValue);
 }
 
 function buildAudioEnvelope(audio, framesPerSecond = 30) {
@@ -244,6 +413,7 @@ function stop(participantId) {
   stopVolumeLipSync(participantId);
   head?.streamStop?.();
   head?.stopSpeaking?.();
+  moreauEngine.resetExpression(head);
   setStatus(participantId, head ? "Ready" : "Loading avatar", head ? "online" : "");
 }
 
@@ -282,33 +452,14 @@ window.talkingAvatars = {
   stop,
   stopAll,
   setGenerating,
+  setEmotionFromText: (participantId, text) => moreauEngine.express(heads.get(participantId), text),
   resumeAudio,
   setError: (participantId, message) => setStatus(participantId, message, "error"),
   getHead: (participantId) => heads.get(participantId) || null,
 };
 
 function animateBreathing(now) {
-  for (const [participantId, bone] of breathingBones) {
-    const state = breathingState.get(participantId) || {
-      y: 0,
-      z: 0,
-      phase: Math.random() * Math.PI * 2,
-      seed: [...participantId].reduce((sum, char) => sum + char.charCodeAt(0), 0),
-    };
-    bone.position.y -= state.y;
-    bone.position.z -= state.z;
-    const speaking = document.querySelector(`[data-participant="${participantId}"]`)?.dataset.state === "speaking";
-    const cycle = now / (speaking ? 2400 : 3900) + state.phase;
-    const inhale = (Math.sin(cycle) + 1) / 2;
-    const breathNoise = lowBitMode
-      ? hashNoise(state.seed + Math.floor(now / 260)) * (speaking ? 0.0012 : 0.00065)
-      : 0;
-    state.y = Math.max(0, inhale * (speaking ? 0.006 : 0.0035) + breathNoise);
-    state.z = Math.max(0, inhale * (speaking ? 0.0045 : 0.0025) + breathNoise * 0.72);
-    bone.position.y += state.y;
-    bone.position.z += state.z;
-    breathingState.set(participantId, state);
-  }
+  moreauEngine.breathe(now);
   if (lowBitMode) {
     const step = Math.floor(now / 115);
     for (const [participantId, bone] of lowBitNoiseBones) {
@@ -377,10 +528,10 @@ for (const [participantId, config] of Object.entries(avatarConfigs)) {
       });
       const chest = chestCandidates.find((bone) => /upper.?chest|chest/i.test(bone.name || ""))
         || chestCandidates.at(-1);
-      if (chest) breathingBones.set(participantId, chest);
       const faceAxis = headCandidates.find((bone) => /^head$/i.test(bone.name || ""))
         || headCandidates.find((bone) => /head/i.test(bone.name || ""))
         || headCandidates.at(-1);
+      moreauEngine.awaken(participantId, chest, faceAxis, head);
       if (faceAxis) lowBitNoiseBones.set(participantId, faceAxis);
       if (participantId === "glm-debater") {
         gltf.scene.traverse((obj) => {

@@ -80,6 +80,7 @@ async function speak(text, participantId, speaker, textElement) {
   await window.talkingAvatars?.resumeAudio?.();
   const assignment = elements.speakerVoices.find((select) => select.dataset.participant === participantId)?.value;
   if (!("speechSynthesis" in window) || !text) return;
+  window.talkingAvatars?.setEmotionFromText?.(participantId, text);
   const nativeIndex = assignment?.startsWith("native:") ? Number(assignment.slice(7)) : 0;
   const assignedVoice = voices[nativeIndex] || voices[0] || null;
   const isCompressedVoice = elements.quantMode.value !== "standard";
@@ -345,7 +346,10 @@ async function handleEvent(event) {
     window.talkingAvatars?.setGenerating(event.participant_id, false);
     activeTurn.classList.remove("generating");
     const turnText = activeTurn.querySelector(".turn-text");
-    turnText.textContent = elements.autoSpeak.checked ? "" : event.text;
+    // Always show the completed response immediately. Some Windows voices do
+    // not emit reliable boundary events on their first utterance; making text
+    // visibility depend on those events caused Ada's turns to appear missing.
+    turnText.textContent = event.text;
     const metrics = [event.tokens ? `${event.tokens} tokens` : null, event.tokens_per_second ? `${event.tokens_per_second} tok/s` : null, event.size_gb ? `${event.size_gb} GB` : null].filter(Boolean);
     const report = event.report || (event.type === "turn_end" ? `[REPORT] Name: ${event.speaker} | Model: ${event.model} | Speed: ${event.tokens_per_second} tok/s | Size: ${event.size_gb || "?"} GB` : "");
     activeTurn.querySelector(".turn-metrics").textContent = metrics.join(" · ");
@@ -365,7 +369,7 @@ async function handleEvent(event) {
       // Keep transcript, avatar, and voice in strict turn order. The server may
       // generate faster than TTS, but the browser does not advance to the next
       // buffered turn until this one ends or its watchdog releases it.
-      await speak(event.text, event.participant_id, event.speaker, turnText);
+      await speak(event.text, event.participant_id, event.speaker, null);
       window.talkingAvatars?.stop(event.participant_id);
     }
     if (event.type === "turn_end") {
@@ -526,12 +530,19 @@ function refreshVoiceAssignments() {
           && /david|mark|william|james|george|ryan|male|man/i.test(voice.name)
         )
       : null;
-    const fallbackIndex = polishedVoice
-      ? polishedVoice.index
+    const marcusVoice = select.dataset.participant === "glm-debater"
+      ? genderedVoices.find(({ voice }) =>
+          /^en-US$/i.test(voice.lang || "")
+          && /david|guy|andrew|brian|christopher|eric/i.test(voice.name)
+        ) || genderedVoices.find(({ voice }) =>
+          /^en-US$/i.test(voice.lang || "")
+        )
+      : null;
+    const participantVoice = turingVoice || marcusVoice || polishedVoice;
+    const fallbackIndex = participantVoice
+      ? participantVoice.index
       : judgeVoice
       ? judgeVoice.index
-      : turingVoice
-        ? turingVoice.index
       : genderedVoices.length
         ? genderedVoices[speakerIndex % genderedVoices.length].index
         : speakerIndex % voices.length;
@@ -557,6 +568,29 @@ function refreshVoiceAssignments() {
       localStorage.setItem("roc-m-turing-australian-v1", "true");
     }
     select.onchange = () => localStorage.setItem(`roc-m-voice-${select.dataset.participant}`, select.value);
+  }
+
+  // Repair older saved assignments where Marcus and Turing resolved to the
+  // same Windows voice. Prefer an Australian male voice for Turing, then any
+  // other English voice, while keeping Marcus's saved selection unchanged.
+  const marcusSelect = elements.speakerVoices.find((select) => select.dataset.participant === "glm-debater");
+  const turingSelect = elements.speakerVoices.find((select) => select.dataset.participant === "wsl-debater");
+  if (marcusSelect && turingSelect && marcusSelect.value === turingSelect.value) {
+    const marcusIndex = Number(marcusSelect.value.replace("native:", ""));
+    const alternatives = voices
+      .map((voice, index) => ({ voice, index }))
+      .filter(({ voice, index }) =>
+        index !== marcusIndex
+        && /^en(?:-|$)/i.test(voice.lang || "")
+        && !/natasha|female|woman|zira|aria|jenny|sonia|libby|ava|emma/i.test(voice.name)
+      );
+    const alternative = alternatives.find(({ voice }) => /^en-AU$/i.test(voice.lang || ""))
+      || alternatives.find(({ voice }) => /mark|william|james|george|ryan|male|man/i.test(voice.name))
+      || alternatives[0];
+    if (alternative) {
+      turingSelect.value = `native:${alternative.index}`;
+      localStorage.setItem("roc-m-voice-wsl-debater", turingSelect.value);
+    }
   }
 }
 

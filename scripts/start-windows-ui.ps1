@@ -15,7 +15,7 @@ $windowsModels = if ($Quality) {
 $wslModels = @("gemma3:1b", "glm4:9b")
 
 $env:UV_PROJECT_ENVIRONMENT = Join-Path $repoDir ".venv-windows"
-$env:OLLAMA_MAX_LOADED_MODELS = "3"
+$env:OLLAMA_MAX_LOADED_MODELS = "4"
 $env:OLLAMA_NUM_PARALLEL = "1"
 $env:OLLAMA_KV_CACHE_TYPE = "q8_0"
 $env:OLLAMA_FLASH_ATTENTION = "1"
